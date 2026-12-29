@@ -29,21 +29,21 @@
       "review": "Revisão",
       "admin": "Administrador"
     },
-    "skipToContent": "Skip to main content"
+    "skipToContent": "Pular para o conteúdo principal"
   },
   "commandPalette": {
-    "title": "Jump to",
-    "placeholder": "Go to a page or search records",
-    "routes": "Pages",
-    "records": "Records",
-    "noResults": "No matching records"
+    "title": "Ir para",
+    "placeholder": "Ir para uma página ou buscar registros",
+    "routes": "Páginas",
+    "records": "Registros",
+    "noResults": "Nenhum registro correspondente"
   },
   "shortcuts": {
-    "title": "Keyboard shortcuts",
-    "openPalette": "Open jump list",
-    "focusSearch": "Focus search",
-    "switchNav": "Switch workspace page",
-    "shortcutSheet": "Show this list"
+    "title": "Atalhos de teclado",
+    "openPalette": "Abrir lista de navegação rápida",
+    "focusSearch": "Focar na busca",
+    "switchNav": "Alternar página do espaço de trabalho",
+    "shortcutSheet": "Mostrar esta lista"
   },
   "dashboard": {
     "title": "Painel",
