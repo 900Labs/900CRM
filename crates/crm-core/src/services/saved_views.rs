@@ -16,7 +16,7 @@ impl CrmCore {
     ) -> CrmResult<SavedView> {
         let entity_type = normalize_view_entity_type(&entity_type)?;
         let name = normalize_view_name(&name)?;
-        let filters_json = canonicalize_filters_json(&filters_json)?;
+        let filters_json = canonicalize_filters_json(entity_type, &filters_json)?;
         ensure_name_available(&self.db.conn, entity_type, &name, None)?;
 
         let device_id = self.device_id.clone();
@@ -64,7 +64,7 @@ impl CrmCore {
     ) -> CrmResult<SavedView> {
         let before = storage::saved_views::get_saved_view(&self.db.conn, id)?;
         let name = normalize_view_name(&name)?;
-        let filters_json = canonicalize_filters_json(&filters_json)?;
+        let filters_json = canonicalize_filters_json(&before.entity_type, &filters_json)?;
         ensure_name_available(&self.db.conn, &before.entity_type, &name, Some(id))?;
 
         let device_id = self.device_id.clone();
@@ -168,7 +168,7 @@ fn ensure_name_available(
     Ok(())
 }
 
-fn canonicalize_filters_json(raw: &str) -> CrmResult<String> {
+fn canonicalize_filters_json(entity_type: &str, raw: &str) -> CrmResult<String> {
     let value: Value = serde_json::from_str(raw).map_err(|_| {
         CrmError::InvalidInput("Saved view filters must be a JSON object".to_string())
     })?;
@@ -179,6 +179,7 @@ fn canonicalize_filters_json(raw: &str) -> CrmResult<String> {
     let mut cleaned = Map::new();
     for (key, entry) in object {
         match key.as_str() {
+            "owner" if matches!(entity_type, "contact" | "organization" | "deal" | "report") => {}
             "search"
             | "type"
             | "lifecycle"
@@ -207,16 +208,20 @@ fn canonicalize_filters_json(raw: &str) -> CrmResult<String> {
         };
 
         match key.as_str() {
-            "type"
-                if !matches!(
-                    text,
-                    "person" | "organization" | "task" | "call" | "meeting" | "email"
-                ) =>
-            {
-                return Err(CrmError::InvalidInput(
-                    "Saved view type must be person, organization, task, call, meeting, or email"
-                        .to_string(),
-                ));
+            "type" => {
+                let supported = match entity_type {
+                    "contact" => matches!(text, "person" | "organization"),
+                    "activity" => matches!(
+                        text,
+                        "task" | "call" | "meeting" | "email" | "visit" | "whatsapp" | "sms"
+                    ),
+                    _ => false,
+                };
+                if !supported {
+                    return Err(CrmError::InvalidInput(format!(
+                        "Unsupported type for a {entity_type} saved view"
+                    )));
+                }
             }
             "lifecycle" if text != "lead" && text != "customer" => {
                 return Err(CrmError::InvalidInput(

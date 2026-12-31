@@ -3,9 +3,10 @@
    * Organizations.svelte - First-class organization list and command surface.
    */
 
+  import RecordConfirmation from '$lib/components/RecordConfirmation.svelte';
   import { t } from '$lib/i18n';
-  import { listActivities, type Activity } from '$lib/api/activities';
-  import { listDeals, type Deal } from '$lib/api/deals';
+  import { listAllActivities, type Activity } from '$lib/api/activities';
+  import { listAllDeals, type Deal } from '$lib/api/deals';
   import { organizationStore } from '$lib/stores/organizations';
   import { uiStore } from '$lib/stores/ui';
   import type { Organization } from '$lib/api/organizations';
@@ -77,6 +78,7 @@
   let insightActivities = $state<Activity[]>([]);
   let insightLinkIndex = $state<ActivityLinkIndex>({});
   let insightsLoading = $state(true);
+  let insightsUnavailable = $state(false);
   let organizationsBootstrapped = false;
 
   const countryOptions = $derived(
@@ -135,15 +137,17 @@
 
   async function loadListInsights(): Promise<void> {
     insightsLoading = true;
+    insightsUnavailable = false;
     try {
       const [deals, activities] = await Promise.all([
-        listDeals({ sortBy: 'createdAt', sortDir: 'asc' }),
-        listActivities({ sortBy: 'dueDate', sortDir: 'asc', pageSize: 200 }),
+        listAllDeals({ sortBy: 'createdAt', sortDir: 'asc' }),
+        listAllActivities({ sortBy: 'dueDate', sortDir: 'asc', pageSize: 200 }),
       ]);
       insightLinkIndex = await loadActivityLinkIndex(activities.map((activity) => activity.id));
       insightDeals = deals;
       insightActivities = activities;
     } catch (error) {
+      insightsUnavailable = true;
       console.error('[Organizations] Failed to load account health:', error);
       insightDeals = [];
       insightActivities = [];
@@ -262,18 +266,20 @@
   }
 
   async function handleDeleteView(): Promise<void> {
-    if (!selectedView) {
+    if (!selectedView || viewsSaving) {
       return;
     }
-    if (!window.confirm(t('savedViews.confirmDelete', { name: selectedView.name }))) {
-      return;
-    }
+    const viewId = selectedView.id;
+    const viewName = selectedView.name;
     viewsSaving = true;
     viewsError = null;
     try {
-      await deleteSavedView(selectedView.id);
-      savedViews = savedViews.filter((view) => view.id !== selectedView.id);
-      selectedViewId = '';
+      if (!await recordConfirmation.ask(t('savedViews.confirmDelete', { name: viewName })) || selectedViewId !== viewId) {
+        return;
+      }
+      await deleteSavedView(viewId);
+      savedViews = savedViews.filter((item) => item.id !== viewId);
+      if (selectedViewId === viewId) selectedViewId = '';
     } catch (error) {
       viewsError = error instanceof Error ? error.message : t('savedViews.deleteFailed');
     } finally {
@@ -459,11 +465,19 @@
     closeForm();
   }
 
-  async function deleteOrganization(organization: Organization) {
-    const confirmed = window.confirm(t('organizations.confirmDelete', { name: organization.name }));
-    if (!confirmed) return;
+  let deletingOrganization = false;
 
-    await organizationStore.deleteOrganization(organization.id);
+  async function deleteOrganization(organization: Organization) {
+    if (deletingOrganization) return;
+    const { id, name } = organization;
+    deletingOrganization = true;
+    try {
+      if (!await recordConfirmation.ask(t('organizations.confirmDelete', { name }))) return;
+      if (!organizationStore.organizations.some((row) => row.id === id && row.name === name)) return;
+      await organizationStore.deleteOrganization(id);
+    } finally {
+      deletingOrganization = false;
+    }
   }
 
   function openNotesTags(organization: Organization) {
@@ -515,7 +529,11 @@
     await organizationStore.linkContactToOrganization(contactId, organizationId);
     closeLinkContact();
   }
+
+  let recordConfirmation: ReturnType<typeof RecordConfirmation>;
 </script>
+
+<RecordConfirmation bind:this={recordConfirmation} />
 
 <div class="page-content organizations-page">
   <div class="page-header">
@@ -673,8 +691,8 @@
                     {/if}
                   </div>
                 </td>
-                <td>{organization.email ?? '—'}</td>
-                <td>{organization.phone ?? '—'}</td>
+                <td><bdi dir="ltr">{organization.email ?? '—'}</bdi></td>
+                <td><bdi dir="ltr">{organization.phone ?? '—'}</bdi></td>
                 <td>
                   {#if organization.website}
                     <button
@@ -682,7 +700,7 @@
                       type="button"
                       onclick={() => void openOrganizationWebsite(organization.website)}
                     >
-                      {organization.website}
+                      <bdi dir="ltr">{organization.website}</bdi>
                     </button>
                   {:else}
                     —
@@ -692,11 +710,17 @@
                 <td>{organization.owner ?? '—'}</td>
                 <td>
                   <span class="health-badge health-{insight?.health.tone ?? 'neutral'}">
-                    {t(`organizations.workspace.health.${insight?.health.state ?? 'loading'}`)}
+                    {insightsUnavailable
+                      ? t('deals.guidance.unavailable')
+                      : t(`organizations.workspace.health.${insight?.health.state ?? 'loading'}`)}
                   </span>
                 </td>
                 <td>
-                  {#if insight?.nextActivity}
+                  {#if insightsUnavailable}
+                    {t('deals.guidance.unavailable')}
+                  {:else if insightsLoading}
+                    {t('common.loading')}
+                  {:else if insight?.nextActivity}
                     <div class="next-follow-up">
                       <span>{insight.nextActivity.subject}</span>
                       <small>
@@ -751,15 +775,15 @@
       </label>
       <label class="form-group">
         <span class="form-label">{t('organizations.email')}</span>
-        <input class="input selectable" type="email" bind:value={form.email} />
+        <input class="input selectable" type="email" dir="ltr" bind:value={form.email} />
       </label>
       <label class="form-group">
         <span class="form-label">{t('organizations.phone')}</span>
-        <input class="input selectable" bind:value={form.phone} />
+        <input class="input selectable" type="tel" dir="ltr" bind:value={form.phone} />
       </label>
       <label class="form-group">
         <span class="form-label">{t('organizations.website')}</span>
-        <input class="input selectable" type="url" bind:value={form.website} />
+        <input class="input selectable" type="url" dir="ltr" bind:value={form.website} />
       </label>
       <label class="form-group">
         <span class="form-label">{t('organizations.addressLine1')}</span>
@@ -870,7 +894,7 @@
   .organizations-page {
     display: flex;
     flex-direction: column;
-    gap: var(--space-6);
+    gap: var(--space-4);
     height: 100%;
   }
 
@@ -913,6 +937,10 @@
     min-width: 160px;
   }
 
+  .organizations-filters > .input {
+    flex: 1 1 10rem;
+  }
+
   .organizations-filters {
     gap: var(--space-4);
   }
@@ -940,7 +968,7 @@
 
   .organizations-table {
     flex: 1;
-    min-height: 0;
+    min-height: 12rem;
     overflow: hidden;
     display: flex;
     flex-direction: column;
@@ -970,7 +998,7 @@
     padding: 0;
     border: 0;
     background: none;
-    color: var(--color-primary-600);
+    color: var(--text-accent);
     font: inherit;
     text-align: start;
     text-decoration: underline;
@@ -1010,24 +1038,6 @@
   .health-neutral {
     color: var(--text-secondary);
     background-color: var(--surface-raised);
-  }
-
-  .health-success {
-    color: #2d8659;
-    border-color: #bfe4cc;
-    background-color: #e8f5ec;
-  }
-
-  .health-warning {
-    color: #a84b2f;
-    border-color: #f4d1a1;
-    background-color: #fef3e2;
-  }
-
-  .health-danger {
-    color: #c0392b;
-    border-color: #f0b8b2;
-    background-color: #fff0f0;
   }
 
   .next-follow-up {
@@ -1072,7 +1082,7 @@
   }
 
   .danger-action {
-    color: var(--color-danger-600);
+    color: var(--text-danger);
   }
 
   .empty-cell {

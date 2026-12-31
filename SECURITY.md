@@ -66,22 +66,33 @@ Normal CRM use — contacts, pipeline, activities, search, import/export, backup
 makes **no outbound network requests**. There is no telemetry, no licence
 verification, no analytics, and no cloud sync.
 
-The desktop shell does compile a few optional network-capable plugins. They are
-not used by core CRM workflows:
+The following actions can use the network.
 
 - **Updater plugin** — configured to check
   `https://github.com/900Labs/900CRM/releases/latest/download/latest.json`.
-  The Settings "Check for Updates" control is hidden until a signed public
-  release exists. No automatic update poll runs on launch.
+  The [signed configuration](apps/desktop/src-tauri/tauri.signed.conf.json)
+  grants the local main window on Windows and Linux permission to check,
+  download, install and restart. These actions require user input. Ordinary
+  builds omit these permissions and the control. No startup poll runs.
+  The updater verifies downloaded bytes against the public key in the app.
 - **Email reachability test** — if the user enables optional email settings and
   clicks Test Connection, the app may perform DNS and TCP connect to the
   host/port they entered. The test does not log in and does not send mail.
-  Private, loopback, link-local, CGNAT, and IPv4-mapped forms of those ranges
-  are blocked.
-- **`mailto:` and `https://` links** — opening a mail composer or a website uses
+  The backend checks the saved opt-in before lookup, allows SMTP ports 25,
+  465 and 587 and IMAP ports 143 and 993, and rejects a DNS result when
+  any returned address fails the public-address checks.
+- [Mailbox actions](docs/SLICE_8.md) require saved opt-in, a matching endpoint
+  and a per-request login. IMAP reads up to five Inbox headers on port 993.
+  SMTP submits one reviewed plain-text message on port 465. Both use implicit
+  TLS, validated public addresses and the host's certificate trust store.
+- **Calendar publishing** submits one reviewed event to a public HTTPS CalDAV
+  collection on port 443. The request uses Basic authentication, pinned DNS
+  results and a create-only condition. The client disables redirects, proxy
+  discovery and retries. The desktop does not save the supplied passwords.
+- **`mailto:`, `http://` and `https://` links** — opening a mail composer or a website uses
   the OS handler via `shell.open`. The system mail client or browser is outside
   900CRM.
-- **Team sync** is **not implemented**. `trigger_sync` reports `not_implemented`.
+- Automatic team sync is unavailable. [Manual transfer](docs/FOLDER_MERGE.md) writes a readable file to a user-selected folder after confirmation.
   A sync URL field may exist in Settings; it does not connect.
 
 If you observe unexpected network traffic that is not one of the paths above,
@@ -89,32 +100,47 @@ please report it.
 
 ### No Telemetry
 
-There is no analytics, no crash reporting, no usage tracking, and no data collection of any kind. Nothing about how you use the application — which contacts you manage, which deals you track, how often you use it — is recorded or transmitted anywhere.
+The app sends no usage analytics or crash reports to 900 Labs. Local history and audit entries stay in the workspace. Explicit email and calendar actions share selected content with the chosen provider.
 
 ### Local-Only Data Storage
 
-All CRM data — contacts, deals, activities, settings — is stored in a SQLite database on the user's local machine:
+The desktop stores records, settings and quotes in `900crm.db` under the
+platform app data directory for `com.900labs.crm`. The app lock uses a
+local marker and a separate verifier in the operating system credential store.
+Users choose where to save manual backups, exports, transfers and printed PDFs.
 
-- **Windows:** `%APPDATA%\900CRM\900crm.db`
-- **macOS:** `~/Library/Application Support/900CRM/900crm.db`
-- **Linux:** `~/.local/share/900CRM/900crm.db`
-
-No data is ever written outside of the application data directory and files the user explicitly exports.
+Schema 16 clears legacy mail password values in settings history. Existing backup and export files remain unchanged. See [Privacy](docs/PRIVACY.md).
 
 The application audit log is append-only from the app's point of view: normal CRM actions insert new rows and there is no edit or delete UI. It is not tamper-evident and is not a compliance WORM store. Anyone with OS-user access to the SQLite file, or a confirmed restore from a backup, can replace or rewrite history. That is intentional for a single-user local CRM.
 
+[Pocket transfers](docs/SLICE_8.md#take-selected-contacts-with-you) use readable files.
+The desktop writes an embedded HTML page and an independently regenerated,
+reviewed JSON snapshot to new files. It checks return-file identity, size and
+contents. Review any returned text before importing. A matching workspace ID
+and duplicate detection do not establish authorship.
+
 ### Process Isolation
 
-Tauri's two-process model provides a security boundary:
-
-- The **WebView process** (frontend) runs in a sandboxed context and cannot access the file system, network, or OS directly.
-- All file system and OS operations are performed by the **Rust backend** process, which validates all IPC commands strictly.
-- Tauri v2's **capability system** enforces at build time which IPC commands the frontend is allowed to call.
+Tauri hosts the interface in a WebView. The [window capabilities](apps/desktop/src-tauri/capabilities/default.json)
+limit plugin commands. The Rust handlers authorize application commands and
+check the active workspace, selected operation and file path as applicable.
+The main window has no general filesystem plugin permission. Its shell
+permission covers HTTP, HTTPS and mail links. Stored document bookmarks
+use a separate Rust command and require native confirmation of the path.
 
 ### File System Access
 
-900CRM's Rust backend only reads and writes:
-- The application data directory (SQLite database, settings)
+The desktop uses a native picker for import, export, folder transfer, backup creation and
+restore. Rust associates each selection with an operation and rechecks the
+path on use. A path displayed in the UI is separate from permission to
+read or write that file. A pre-import snapshot gets its own restore selection.
+Windows network shares and mapped network drives are unsupported.
+Keep app data local for pre-import backups. If that check fails, the import
+stops before writing records.
+
+The desktop uses these storage locations:
+- The application data directory (database, settings, app lock marker, retry state and pre-import backups)
+- The operating system credential store for the optional app lock verifier
 - Files that the user explicitly opens or saves via the system file picker
 - Temporary files in the system temp directory during import/export operations (cleaned up immediately after use)
 
@@ -124,9 +150,10 @@ The CSV import feature parses user-supplied files. If you discover that a specia
 
 ### Data at Rest
 
-The SQLite database is stored on the user's local filesystem. We do not apply additional encryption by default — this relies on the operating system's filesystem-level security. Users who need encrypted storage are encouraged to use OS-level disk encryption (BitLocker, FileVault, LUKS).
+The desktop creates an unencrypted local workspace by default. [Workspace protection](docs/WORKSPACE_PROTECTION.md) explains how to enable SQLCipher and a separate keychain-backed app lock. The app lock alone leaves the database file readable.
 
-Future releases may include optional SQLCipher-based encryption for the database file. If you have input on this feature, please open a discussion.
+[Backups](docs/BACKUP_RESTORE.md) can be encrypted. Metadata, CSV and JSON exports, folder transfers and printed documents remain readable. Earlier files keep their original protection.
+
 
 ---
 

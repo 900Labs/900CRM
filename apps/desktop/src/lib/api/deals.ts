@@ -4,6 +4,7 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { normalizeCurrencyCode } from '$lib/utils/currency';
+import { collectPages } from './listPages';
 
 export type DealStage =
   | 'lead'
@@ -265,15 +266,7 @@ export async function getDeal(id: string): Promise<Deal> {
 export const DEFAULT_LIST_DEALS_PAGE_SIZE = 200;
 export const PIPELINE_BOARD_PAGE_SIZE = 500;
 
-export async function listDeals(params: ListDealsParams = {}): Promise<Deal[]> {
-  const pageSize = params.pageSize ?? DEFAULT_LIST_DEALS_PAGE_SIZE;
-  const page = params.page ?? 1;
-  const invokeArgs: Record<string, unknown> = {
-    limit: pageSize,
-    offset: Math.max(0, (page - 1) * pageSize),
-  };
-
-  const deals = await invoke<BackendDeal[]>('list_deals', invokeArgs);
+function prepareDeals(deals: BackendDeal[], params: ListDealsParams): Deal[] {
   let mapped = deals.map(mapDeal);
 
   if (params.stage) {
@@ -293,8 +286,23 @@ export async function listDeals(params: ListDealsParams = {}): Promise<Deal[]> {
   return mapped;
 }
 
+function loadDealPage(offset: number, limit: number): Promise<BackendDeal[]> {
+  return invoke<BackendDeal[]>('list_deals', { limit, offset });
+}
+
+export async function listDeals(params: ListDealsParams = {}): Promise<Deal[]> {
+  const limit = params.pageSize ?? DEFAULT_LIST_DEALS_PAGE_SIZE;
+  const offset = Math.max(0, ((params.page ?? 1) - 1) * limit);
+  return prepareDeals(await loadDealPage(offset, limit), params);
+}
+
+export async function listAllDeals(params: Omit<ListDealsParams, 'page'> = {}): Promise<Deal[]> {
+  const pageSize = Math.max(1, Math.min(PIPELINE_BOARD_PAGE_SIZE, params.pageSize ?? DEFAULT_LIST_DEALS_PAGE_SIZE));
+  return prepareDeals(await collectPages(pageSize, loadDealPage), params);
+}
+
 export async function listDealsByStage(): Promise<DealsByStage> {
-  const allDeals = await listDeals({ pageSize: PIPELINE_BOARD_PAGE_SIZE, page: 1 });
+  const allDeals = await listAllDeals({ pageSize: PIPELINE_BOARD_PAGE_SIZE });
 
   const grouped: DealsByStage = {
     lead: [],
@@ -320,10 +328,10 @@ export async function updateDeal(id: string, data: UpdateDealPayload): Promise<D
     currency: data.currency,
     stage: toBackendStage(data.stage),
     probability: data.probability,
-    notes: data.description,
+    notes: data.description === null ? '' : data.description,
   };
 
-  if (hasOwn(data, 'owner')) {
+  if (hasOwn(data, 'owner') && data.owner !== undefined) {
     args.owner = data.owner;
     args.reset_owner = !data.owner?.trim();
   }

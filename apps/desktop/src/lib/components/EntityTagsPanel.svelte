@@ -67,6 +67,10 @@
     return allTags.find((tag) => tag.name.toLowerCase() === normalized);
   }
 
+  function safeTagColor(color: string): string {
+    return /^#[0-9a-fA-F]{6}$/.test(color) ? color : '#6366f1';
+  }
+
   function tagTextColor(color: string): string {
     const hex = color.replace('#', '').trim();
     if (!/^[0-9a-fA-F]{6}$/.test(hex)) {
@@ -193,7 +197,7 @@
               >
                 <span
                   class="tag-color-dot"
-                  style="background-color: {tag.color};"
+                  style:background-color={safeTagColor(tag.color)}
                   aria-hidden="true"
                 ></span>
                 {tag.name}
@@ -229,7 +233,7 @@
   {:else}
     <ul class="tag-list" role="list">
       {#each entityTags as tag (tag.id)}
-        <li class="tag-pill" role="listitem" style="background-color: {tag.color}; color: {tagTextColor(tag.color)};">
+        <li class="tag-pill" role="listitem" style:background-color={safeTagColor(tag.color)} style:color={tagTextColor(safeTagColor(tag.color))}>
           <span class="tag-name">{tag.name}</span>
           <button
             class="tag-remove"

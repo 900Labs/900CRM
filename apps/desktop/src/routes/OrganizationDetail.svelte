@@ -8,9 +8,9 @@
   import { settingsStore } from '$lib/stores/settings';
   import type { Organization } from '$lib/api/organizations';
   import type { Contact } from '$lib/api/contacts';
-  import { listContacts } from '$lib/api/contacts';
+  import { listAllContacts } from '$lib/api/contacts';
   import type { Activity } from '$lib/api/activities';
-  import { listActivities } from '$lib/api/activities';
+  import { listAllActivities } from '$lib/api/activities';
   import {
     loadActivityLinkIndex,
     loadActivityRelationshipLookups,
@@ -27,7 +27,6 @@
     filterOrganizationDeals,
     nextOrganizationActivity,
     openPipelineByCurrency,
-    recentOrganizationActivity,
   } from '$lib/utils/organizationWorkspace';
   import {
     formatCurrency,
@@ -54,6 +53,7 @@
   let organization = $state<Organization | null>(null);
   let contacts = $state<Contact[]>([]);
   let organizationActivities = $state<Activity[]>([]);
+  let lastLoggedActivityId = $state<string | null>(null);
   let organizationActivityLinkIndex = $state<ActivityLinkIndex>({});
   let organizationActivityLookups = $state<ActivityRelationshipLookups>({
     contacts: [],
@@ -64,9 +64,10 @@
   let isSaving = $state(false);
   let contactsLoading = $state(false);
   let activitiesLoading = $state(false);
+  let activityContextError = $state<string | null>(null);
   let loadError = $state<string | null>(null);
   let loadedOrganizationId = '';
-  let lastActivityRefreshVersion = -1;
+  let activityLoadRequest = 0;
 
   const linkedContacts = $derived.by(() =>
     filterOrganizationContacts(contacts, organizationId)
@@ -111,7 +112,6 @@
   );
 
   const nextActivity = $derived(nextOrganizationActivity(organizationActivities));
-  const recentActivity = $derived(recentOrganizationActivity(organizationActivities));
 
   const organizationActivityRelationships = $derived.by<Record<string, ActivityRelationshipLabels>>(() =>
     relationshipLabelsByActivityId(
@@ -135,6 +135,7 @@
     deriveRecordNextStep({
       recordKind: 'organization',
       isLoading: isLoading || dealStore.isLoading || activitiesLoading,
+      unavailable: Boolean(activityContextError),
       openDealCount,
       overdueActivities,
       nextActivity,
@@ -168,15 +169,8 @@
   });
 
   $effect(() => {
-    const version = activityStore.relationshipRefreshVersion;
-    if (!organizationId || !organization || lastActivityRefreshVersion === version) {
-      return;
-    }
-
-    lastActivityRefreshVersion = version;
-    if (version > 0) {
-      void loadOrganizationActivities(organizationId);
-    }
+    void activityStore.relationshipRefreshVersion;
+    if (organizationId) void loadOrganizationActivities(organizationId);
   });
 
   async function loadWorkspace(id: string) {
@@ -191,10 +185,8 @@
           sortBy: 'name',
           sortDir: 'asc',
         }),
-        loadOrganizationActivities(id),
       ]);
 
-      lastActivityRefreshVersion = activityStore.relationshipRefreshVersion;
       organization = loadedOrganization;
       organizationStore.selectOrganization(loadedOrganization);
     } catch (err) {
@@ -209,26 +201,7 @@
   async function loadOrganizationContacts(id: string) {
     contactsLoading = true;
     try {
-      const allContacts: Contact[] = [];
-      let page = 1;
-      let total = 0;
-
-      do {
-        const result = await listContacts({
-          page,
-          pageSize: 500,
-          sortBy: 'name',
-          sortDir: 'asc',
-        });
-
-        allContacts.push(...result.contacts);
-        total = result.total;
-        if (result.contacts.length === 0) {
-          break;
-        }
-        page += 1;
-      } while (allContacts.length < total);
-
+      const allContacts = await listAllContacts({ sortBy: 'name', sortDir: 'asc' });
       contacts = allContacts.filter((contact) => contact.organizationId === id);
     } finally {
       contactsLoading = false;
@@ -236,29 +209,36 @@
   }
 
   async function loadOrganizationActivities(id: string) {
+    const request = ++activityLoadRequest;
+    const isCurrent = () => request === activityLoadRequest && id === organizationId;
     activitiesLoading = true;
+    activityContextError = null;
     try {
-      const activities = await listActivities({
+      const activities = await listAllActivities({
         sortBy: 'dueDate',
         sortDir: 'asc',
+        relatedEntity: { type: 'organization', id },
         pageSize: 500,
       });
       const [linkIndex, lookups] = await Promise.all([
         loadActivityLinkIndex(activities.map((activity) => activity.id)),
         loadActivityRelationshipLookups(),
       ]);
+      if (!isCurrent()) return;
       organizationActivityLinkIndex = linkIndex;
       organizationActivityLookups = lookups;
       organizationActivities = sortActivitiesForDetailTimeline(
         filterOrganizationActivities(activities, linkIndex, id),
       );
     } catch (err) {
+      if (!isCurrent()) return;
       console.error('[OrganizationDetail] Failed to load account activity:', err);
+      activityContextError = t('errors.loadNamed', { name: t('entities.activity') });
       organizationActivityLinkIndex = {};
       organizationActivityLookups = { contacts: [], organizations: [], deals: [] };
       organizationActivities = [];
     } finally {
-      activitiesLoading = false;
+      if (isCurrent()) activitiesLoading = false;
     }
   }
 
@@ -287,10 +267,12 @@
   }
 
   function healthLabel(): string {
+    if (activityContextError) return t('deals.guidance.unavailable');
     return t(`organizations.workspace.health.${accountHealth.state}`);
   }
 
   function healthDetail(): string {
+    if (activityContextError) return activityContextError;
     if (accountHealth.state === 'overdue') {
       return t('organizations.workspace.health.overdueDetail', {
         subject: accountHealth.subject ?? t('activities.title'),
@@ -393,7 +375,7 @@
     <div class="page-header">
       <div class="header-left">
         <button class="btn-back" onclick={handleBack} type="button" aria-label={t('common.back')}>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <svg class="direction-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
             <path d="M19 12H5M12 5l-7 7 7 7"/>
           </svg>
           {t('common.back')}
@@ -430,7 +412,7 @@
             {t('organizations.workspace.title')}
           </h2>
         </div>
-        <span class="health-badge health-{accountHealth.tone}">
+        <span class="health-badge health-{activityContextError ? 'neutral' : accountHealth.tone}">
           {healthLabel()}
         </span>
       </div>
@@ -455,7 +437,7 @@
         <div class="workspace-metric" role="listitem">
           <span class="workspace-metric-label">{t('organizations.workspace.nextFollowUp')}</span>
           <strong>{nextActivity?.subject ?? t('organizations.workspace.noneScheduled')}</strong>
-          <small>{formatActivityDue(nextActivity)}</small>
+          {#if nextActivity}<small>{formatActivityDue(nextActivity)}</small>{/if}
         </div>
       </div>
 
@@ -483,7 +465,7 @@
                 <dt>{t('organizations.email')}</dt>
                 <dd>
                   {#if organization.email}
-                    <a href={`mailto:${organization.email}`}>{organization.email}</a>
+                    <a href={`mailto:${organization.email}`}><bdi dir="ltr">{organization.email}</bdi></a>
                   {:else}
                     {t('common.none')}
                   {/if}
@@ -491,7 +473,7 @@
               </div>
               <div>
                 <dt>{t('organizations.phone')}</dt>
-                <dd>{organization.phone ?? t('common.none')}</dd>
+                <dd>{#if organization.phone}<bdi dir="ltr">{organization.phone}</bdi>{:else}{t('common.none')}{/if}</dd>
               </div>
               <div>
                 <dt>{t('organizations.website')}</dt>
@@ -502,7 +484,7 @@
                       type="button"
                       onclick={() => void openOrganizationWebsite(organization?.website ?? null)}
                     >
-                      {organization.website}
+                      <bdi dir="ltr">{organization.website}</bdi>
                     </button>
                   {:else}
                     {t('common.none')}
@@ -561,7 +543,7 @@
                       onclick={() => navigateHash(`/contacts/${contact.id}`)}
                     >
                       <span>{contactName(contact)}</span>
-                      <small>{contact.email ?? contact.phone ?? t('contacts.person')}</small>
+                      <small>{#if contact.email || contact.phone}<bdi dir="ltr">{contact.email ?? contact.phone}</bdi>{:else}{t('contacts.person')}{/if}</small>
                     </button>
                   </li>
                 {/each}
@@ -651,10 +633,10 @@
             </button>
           </div>
           <div class="card-body">
-            <LogJustHappened
-              onlogged={() => void loadOrganizationActivities(organizationId)}
-            />
-            {#if organizationActivities.length === 0 && !activitiesLoading}
+            <LogJustHappened {organizationId} onlogged={(activity) => { lastLoggedActivityId = activity.id; }} />
+            {#if activityContextError}
+              <p role="alert">{activityContextError}</p>
+            {:else if organizationActivities.length === 0 && !activitiesLoading}
               <EmptyState
                 icon="activities"
                 title={t('organizations.workspace.noLinkedActivity')}
@@ -666,6 +648,9 @@
                 activities={organizationActivities}
                 loading={activitiesLoading}
                 maxItems={10}
+                pageable
+                paginationKey={organizationId}
+                revealActivityId={lastLoggedActivityId}
                 relationshipsByActivityId={organizationActivityRelationships}
                 showRelationshipBreadcrumbs={true}
                 onNavigateEntity={handleActivityEntityNavigate}
@@ -748,15 +733,6 @@
     height: 56px;
     font-size: var(--text-lg);
   }
-
-  .avatar-color-0 { background-color: #E8F4F7; color: #20808D; }
-  .avatar-color-1 { background-color: #FEF3E2; color: #A84B2F; }
-  .avatar-color-2 { background-color: #E8F5EC; color: #2D8659; }
-  .avatar-color-3 { background-color: #F3E8FF; color: #7C3AED; }
-  .avatar-color-4 { background-color: #FFF0F0; color: #C0392B; }
-  .avatar-color-5 { background-color: #EEF2FF; color: #3B5BDB; }
-  .avatar-color-6 { background-color: #FFF8E1; color: #D4A017; }
-  .avatar-color-7 { background-color: #F0FFF4; color: #2D8659; }
 
   .account-workspace {
     display: flex;
@@ -851,24 +827,6 @@
     background-color: var(--surface-raised);
   }
 
-  .health-success {
-    color: #2D8659;
-    border-color: #BFE4CC;
-    background-color: #E8F5EC;
-  }
-
-  .health-warning {
-    color: #A84B2F;
-    border-color: #F4D1A1;
-    background-color: #FEF3E2;
-  }
-
-  .health-danger {
-    color: #C0392B;
-    border-color: #F0B8B2;
-    background-color: #FFF0F0;
-  }
-
   .detail-grid {
     display: grid;
     grid-template-columns: 1fr 340px;
@@ -932,7 +890,7 @@
     padding: 0;
     border: 0;
     background: none;
-    color: var(--color-primary-600);
+    color: var(--text-accent);
     font: inherit;
     text-align: start;
     text-decoration: underline;
@@ -994,7 +952,7 @@
     padding: 0;
     border: 0;
     background: transparent;
-    text-align: left;
+    text-align: start;
     cursor: pointer;
     color: inherit;
   }

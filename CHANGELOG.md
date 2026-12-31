@@ -8,6 +8,115 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Stabilization for the unsigned 0.10.0 candidate
+
+- Pipeline reuses the visible columns while successive search terms match the same deals in the same order. Changes to a deal or its position still update the board and forecast.
+- Quote printing uses a light page surface even when the app is in dark mode and the printer includes background graphics. The screen keeps its original theme.
+- Updated the build and test dependencies and added a critical advisory check for development tools to CI and packaging. Activity links now use the standard Rust string parser and still accept the same three record types.
+- The [acceptance record](docs/ACCEPTANCE.md#unsigned-0100-candidate) tracks the unsigned Windows and Linux builds. The database remains at schema 18.
+
+### Added on 2026-12-27
+
+- [Schedule repeating work](docs/SLICE_8.md) as independent daily, weekly or monthly activities. Publish one dated activity to a CalDAV calendar after review.
+- Read up to five recent Inbox headers over IMAP or confirm one plain-text SMTP email. Each operation asks for credentials.
+- Take selected contacts and open work to an offline phone with 900CRM Pocket. Review returning calls, visits and messages before adding them to history.
+
+### Changed on 2026-12-27
+
+- Updated Linux notifications and Secret Service to use zbus 6.9.0, addressing [RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724).
+
+- Contacts and Leads skip a blurred table shadow that slowed typing on Linux. The [installed Contacts test](docs/ACCEPTANCE.md#contacts-search-on-2026-12-27) took 234 ms at the median, down from 577 ms on the same translated Debian desktop.
+- Day opens without loading every record in the **Log to** menu. Open the menu to link a visit or message, or log it directly in Activities.
+- Contacts prioritizes the current page's follow-ups and prevents opening stale rows while a search updates. Press Enter or Space to open a result. Pipeline does less work when refreshing the board.
+- Canceling a keyboard-initiated restore returns focus to **Restore Backup**. The button describes the cancellation and keeps the warning about replacing data.
+- The GNU Linux desktop uses a fixed threshold for large allocations to reduce memory retained after navigation. Existing allocator settings take precedence.
+- Installed Linux tests check the launched app, WebKit renderer and network helper together during navigation, folder selection and backup recovery. The browser checks now time the entire Pipeline search through the matching card.
+- Contacts and Leads load follow-ups for the current page. Searches update sooner and obsolete requests stop paging.
+- Day opens with a compact schedule and loads details and links for visible tasks. Leaving List or Calendar releases the full activity list.
+- Contacts and Pipeline combine rapid filter edits. Reports, Settings, Audit Log and Pending Actions load on demand.
+- Duplicate review opens 50 matches at a time and keeps your place after a merge. Dashboard groups activity lookups by contact and deal.
+- Added [low-resource checks](docs/LOW_RESOURCE.md) for startup, typing, filtering and retained JavaScript memory to CI and local release preflight. The database remains at schema 18.
+
+### Changed on 2026-12-21
+
+- Set the source version to 0.10.0 and the workspace minimum to Rust 1.89. The database remains at schema 18.
+- Preserve active bookmarks during contact merges, update contact search incrementally and report failed queries. The dashboard counts people by local calendar month.
+- Confirm local document opens, validate tag colors consistently and clear reminder history after a workspace change.
+- Update the bundled database engine and improve backup validation and app lock. Read the [compatibility notes](docs/WORKSPACE_PROTECTION.md) before upgrading.
+- Include new files in release checks and run dependency audits and minimum-toolchain checks in CI.
+
+### Added on 2026-12-14
+
+- Schema 18 adds one printable quote per deal with line items, tax and terms.
+- Optional SQLCipher workspace encryption, a separate app lock and encrypted backups. Restoring a backup keeps the destination workspace's protection.
+- Manual folder and USB transfers with a readable-file warning, preview and record-level conflict choices.
+- An offline review sheet for all ten languages. Native-speaker review remains open.
+
+- Activities opens on Day with overdue, current, upcoming, completed and unscheduled work. Pipeline can order deals within each stage by next activity.
+- Five optional local rules suggest follow-ups. Users can review, edit and approve a single linked task at a time.
+- Schema 17 records deal stage changes. Reports and CSV exports distinguish direct conversions from the current distribution. Older deals start at their stage on upgrade.
+- Windows and Linux release builds can request Windows publisher signing, detached installer signatures and a verified update feed. A matching tag is required to sign. The workflow can create a new draft and leaves existing releases untouched.
+- Signed builds offer **Check for updates** under Settings → Appearance → About. Download and installation are separate choices. Leaving the pane before installation discards the update.
+
+### Fixed on 2026-12-14
+
+- Deals opened from search now save stage moves without overwriting pending edits. Pipeline follows Back and Forward and returns focus to the card.
+- Number shortcuts leave deal, quote and Day drafts in place. Rescheduling survives paging and completing another task.
+- Imports, undo, restores and merges report partial refresh failures after the write succeeds. A confirmed lock clears the previous session even after a lost reply.
+- Folder transfer preserves locally removed legacy tag links and avoids false conflicts from rounding unchanged deal values.
+
+- Dashboard, Reports and follow-up rules recognize the same imported stage spellings as Pipeline. All-day tasks no longer hide earlier appointments in deal guidance.
+- The sidebar, About panel and browser tab now use the same 900 Labs 9-mark as the desktop icons.
+- The Dashboard pipeline total stays readable when the system switches to dark mode. Stage badges, activity text and scrollbars have stronger contrast.
+- Arabic layouts keep calendar days aligned with their headings and preserve the order of mixed-language record details. Arabic-Indic digits and `؟` work as keyboard shortcuts.
+- Left and Right follow the visible order of Pipeline stages and Activities tabs. Closing a follow-up editor returns focus to the button in the deal drawer. A second Escape returns to the deal card.
+- Quick logs save completed visits, WhatsApp exchanges and SMS together with their record links. Activities lets you choose a destination for each entry.
+- Record histories reveal the new entry even on a later page. Switching records during loading keeps the history and quick actions on the selected record.
+- Week and Month show local due times and respect Due Focus. Date-only work stays due through the local day.
+- Reminders skip late results, honor a shorter lead time and stop when disabled. Rescheduling to a new time allows a new reminder.
+- Email settings explain exactly what the optional TCP test checks and clear old results when the connection details change.
+
+### Fixed on 2026-12-13
+
+- Contacts and Leads now sort the full list when you select a column heading with the mouse or keyboard. Clearing a text search restores the selected order.
+- Frontend lint now fails on warnings in local checks, CI and release builds.
+- The command palette and global search support arrow keys and Enter. Results from an earlier query can no longer open after the text changes.
+- Workspace shortcuts respect open forms and text entry. The skip link works in WebKit, and closing an editor, the shortcut sheet or the command palette restores focus.
+- Pipeline keeps cards accessible after scrolling and filtering. Columns measure wrapped cards, keep focused and dragged cards mounted, and support Home and End.
+- Pipeline groups linked activities once, reuses relationship data and avoids loading custom field values on every keystroke. SQLite uses indexed lookups for related activities.
+- Manual Linux packaging checks the installed Debian package and extracted AppImage in Ubuntu 22.04 and Debian 12 before uploading Linux artifacts.
+- Saved views keep owner filters and all seven desktop activity types. Pipeline, Reports, Dashboard attention and record timelines include records beyond the first page.
+- Activity counts use local days without double-counting overdue entries. Rescheduling retains local time. Lead-time reminders use the full timed window, and quick-add clears the previous time.
+- Desktop file commands use the native selection for each operation. Restore feedback distinguishes a failed database restore from a failed screen refresh.
+- CSV exports protect formula-like text. Reimporting the original file restores protected values, including phone numbers with a leading plus.
+- Schema 16 removes legacy mail password values from settings and history. Earlier backup and export files may still contain them.
+- Mail connection tests require explicit opt-in and supported ports. Local MCP configuration and request sizes are bounded.
+- Release checks verify versions and downloaded artifacts, generate checksums for flat filenames and inspect Debian package dependencies.
+- Contact exports include every active row and preserve contact type, lifecycle and owner. Contact websites use Links, and clearing optional text persists after reopening.
+- Deal imports flag invalid amounts before confirmation and use the stage probability for new deals. Failed rows leave no partial writes. Undo handles repeated changes and protects later edits.
+- Schema upgrades commit each step with its version and refuse newer databases. Restore checks a private copy, accepts compatible older snapshots and keeps the previous database until reopen succeeds.
+- The sidebar tracks the current record after direct navigation. Shortcuts and startup settings load in the compiled desktop frontend.
+- Status messages and guidance cards are easier to read in dark mode. Arabic navigation and narrow headers follow the page direction. About shows the current app version and logo.
+
+### Changed — 2026-09-11
+- App and sidebar icons use the 900 Labs 9-mark instead of the bar-chart placeholder.
+- Dark theme raises muted text, icons, and health badges so cards stay readable.
+- Arabic RTL now covers nav, lists, pipeline, activities, and record pages.
+- Contacts, Organizations, and Activities use tighter page and table spacing.
+
+### Added — 2026-09-10
+- Open the command palette with Cmd/Ctrl+K, focus search with `/`, switch
+  workspaces with `1`–`7`, and see shortcuts with `?`.
+- Schedule a follow-up with an optional time. Date-only entries stay due
+  through the end of the local day.
+- Record a completed visit, WhatsApp exchange or SMS from Activities or a record.
+
+### Changed — 2026-09-10
+- Pipeline renders a window of cards and loads up to 500 deals. The default
+  Activities list request loads 200 entries.
+- New Linux builds use an Ubuntu 22.04 container. The existing draft packages
+  still require glibc 2.39 or later.
+
 ### Added — 2026-08-17
 - Dashboard, Pipeline, and Reports can filter the current queue by
   owner. Pipeline cards and the stale-deal list show the name when it
@@ -277,7 +386,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [1.0.0] — Future stable target
 
-This heading is **not** a shipped release. Current manifests use `0.9.0`.
+This heading is **not** a shipped release. Current manifests use `0.10.0`.
 Do not copy the bullets below into GitHub Release notes.
 
 The eventual stable 1.0 should be a free, open-source, offline-first desktop

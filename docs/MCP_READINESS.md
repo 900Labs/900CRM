@@ -1,7 +1,7 @@
 # MCP Readiness Baseline
 
 Date: 2026-06-24
-Last updated: 2026-06-27
+Last updated: 2026-12-14
 
 This document records the current Model Context Protocol (MCP) readiness state
 for 900CRM. It describes the optional local MCP package boundary that exists
@@ -9,6 +9,11 @@ today and the gates still required before any network MCP server, auth surface,
 AI behavior, or broader write behavior is accepted.
 
 ## Current Status
+
+The standalone SDK and MCP process open a workspace without a passphrase.
+They cannot open a [SQLCipher workspace](WORKSPACE_PROTECTION.md). The desktop
+app lock controls the desktop session only. It does not restrict direct reads
+of a plain database by another process.
 
 - 900CRM core has no built-in AI agent.
 - Normal desktop and `crm-core` operation do not require internet access, cloud services, or model providers.
@@ -20,6 +25,9 @@ AI behavior, or broader write behavior is accepted.
   `create_activity_draft` pending-action creation when config includes both a
   local app-data directory and reviewed external-client id. It is not a
   network MCP server.
+- The runtime reads at most 64 KiB of configuration plus one byte to detect
+  excess input. The stdio loop stops on a request over 1 MiB before the
+  newline. An oversized request is never dispatched.
 - `crates/crm-sdk` now provides a narrow local facade over `crm-core` for
   reviewed reads and the reviewed activity-draft proposed-action flow; it is
   not an MCP runtime.

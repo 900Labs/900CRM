@@ -96,7 +96,7 @@ pub fn list_links_for_entity(
     )?;
 
     let rows = stmt.query_map(params![entity_type, entity_id], row_to_link)?;
-    Ok(rows.filter_map(|row| row.ok()).collect())
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
 pub fn update_link(

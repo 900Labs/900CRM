@@ -27,18 +27,14 @@
 
   const initials = $derived(formatInitials(contact.firstName, contact.lastName));
   const fullName = $derived(formatFullName(contact.firstName, contact.lastName));
-  const avatarColor = $derived(stringToColor(contact.id));
+  const avatarColor = $derived(colorIndex(contact.id));
 
-  function stringToColor(str: string): string {
-    const colors = [
-      '#20808D', '#A84B2F', '#2D8659', '#7B5EA7',
-      '#1E6BA8', '#C17F24', '#5B6E8C', '#A04060',
-    ];
+  function colorIndex(str: string): number {
     let hash = 0;
     for (let i = 0; i < str.length; i++) {
       hash = str.charCodeAt(i) + ((hash << 5) - hash);
     }
-    return colors[Math.abs(hash) % colors.length];
+    return Math.abs(hash) % 8;
   }
 </script>
 
@@ -54,8 +50,7 @@
 >
   <!-- Avatar -->
   <div
-    class="contact-avatar"
-    style="background-color: {avatarColor};"
+    class="contact-avatar avatar-color-{avatarColor}"
     aria-hidden="true"
   >
     {initials}
@@ -63,16 +58,16 @@
 
   <!-- Info -->
   <div class="contact-info">
-    <p class="contact-name">{fullName}</p>
+    <p class="contact-name"><bdi>{fullName}</bdi></p>
     {#if !compact}
       {#if contact.organization}
-        <p class="contact-meta">{contact.organization}</p>
+        <p class="contact-meta"><bdi>{contact.organization}</bdi></p>
       {/if}
       {#if contact.email}
-        <p class="contact-meta contact-email">{contact.email}</p>
+        <p class="contact-meta contact-email"><bdi dir="ltr">{contact.email}</bdi></p>
       {/if}
     {:else}
-      <p class="contact-meta">{contact.organization || contact.email || ''}</p>
+      <p class="contact-meta">{#if contact.organization}<bdi>{contact.organization}</bdi>{:else if contact.email}<bdi dir="ltr">{contact.email}</bdi>{/if}</p>
     {/if}
   </div>
 
@@ -127,7 +122,6 @@
     justify-content: center;
     font-size: var(--text-sm);
     font-weight: var(--weight-semibold);
-    color: #fff;
     flex-shrink: 0;
     user-select: none;
     -webkit-user-select: none;

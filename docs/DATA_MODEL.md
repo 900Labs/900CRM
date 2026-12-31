@@ -1,7 +1,7 @@
 # Data Model
 
 Date: 2026-06-25
-Last updated: 2026-08-17
+Last updated: 2026-12-27
 
 This document describes the current 900CRM local data model as implemented in
 `crates/crm-core` and exposed through the desktop app. It is a public baseline
@@ -15,10 +15,12 @@ future data access.
 
 - The desktop shell opens `900crm.db` in the platform app data directory.
 - SQLite runs in WAL mode with foreign keys enabled.
-- Schema state is tracked with `PRAGMA user_version`; the current schema version
-  is `14`.
-- Migrations are idempotent and run at startup through
-  `crates/crm-core/src/storage/db.rs`.
+- SQLite `PRAGMA user_version` tracks the schema version, currently `18`.
+- Startup rejects newer schema versions. Each migration and its version
+  marker commit together in `crates/crm-core/src/storage/db.rs`. A failed
+  step can be retried from the last committed version.
+- `900crm.restore.lock` coordinates database opens during restore. The file
+  carries no CRM records and can remain in the data directory after exit.
 - Tauri command handlers and future optional integrations should call typed
   `crm-core` services. They should not bypass the core layer with raw SQL.
 
@@ -47,10 +49,18 @@ Important fields include:
   user id. Empty values are stored as NULL. Contact lists can filter by
   owner, including when a search query is also set.
 
+Contact street address, city and country are edited separately. Contact
+websites use the Links section. Organizations retain their website column.
+For optional text updates, an omitted field preserves its value. The desktop
+sends an empty string to clear contact text, deal notes or activity descriptions.
+Optional organization text sent as blank is normalized to SQL NULL.
+
 Contacts are soft-deleted by setting `deleted_at`. Active list and search paths
 exclude soft-deleted contacts. Contact search uses the `contacts_fts` FTS5
-virtual table plus rebuilds when contact records are changed, restored, or
-deleted.
+virtual table. The index mirrors the searchable fields of each row. An edit
+replaces that row's previous values in the same transaction. Archive and
+restore change visibility without rebuilding the index. Bulk conversions and
+folder merge can still rebuild it.
 
 ### Organizations
 
@@ -88,20 +98,72 @@ link multiple contacts to one deal with an optional `role` and `is_primary`
 flag. Existing `deals.contact_id` values are mirrored into primary
 `deal_contacts` rows for compatibility.
 
+### Quotes
+
+Schema 18 adds `deal_quotes`, keyed by `deal_id` with `data_json`, `created_at`,
+`updated_at` and `device_id`. The current revision contains the parties, dates,
+currency, terms and up to 100 lines. A save checks the prior revision. Quantities
+use thousandths, prices use integer minor units and tax uses basis points.
+The [quote service](../crates/crm-core/src/services/quotes.rs) recomputes
+totals and records audit and changelog entries in the same transaction.
+The existing deal amount and stage are independent.
+
+### Deal stage history
+
+Schema 17 adds `deal_stage_history` with an integer event `id`, `deal_id`,
+nullable `from_stage`, `to_stage` and UTC `recorded_at`. An event with a null
+origin records the observed stage on upgrade, insertion or restoration of a
+soft-deleted deal. Recording time can be much later than the date a deal
+actually entered its initial stage. Use the event ID to order ties.
+
+SQLite triggers record a move within the transaction that changes the deal.
+Known stage spellings such as `ClosedWon` and `closed won` map to `Closed Won`
+for tracking and reporting. A spelling change alone creates no move. Custom
+labels and the original deal values survive. Edits made while deleted create
+no moves. A full backup carries the history. A newly imported deal starts at
+its supplied stage.
+
 ### Activities
 
-Activities are stored in `activities` and represent tasks, calls, meetings,
-emails, and similar follow-up records. Core fields are:
+The `activities` table stores scheduled follow-ups and completed work.
 
-- `id`, `activity_type`, `title`, `description`;
-- `due_date`, `completed`;
-- legacy relationship mirrors: `contact_id`, `deal_id`;
-- `created_at`, `updated_at`, `deleted_at`, `device_id`.
+- `id`, `activity_type`, `title`, `description`
+- `due_date`, `completed`
+- `contact_id` and `deal_id` for legacy relationship mirrors
+- `created_at`, `updated_at`, `deleted_at`, `device_id`
+
+`activity_type` is stored as text. The desktop create and edit forms offer
+`task`, `call`, `meeting`, `email`, `visit`, `whatsapp`, and `sms`.
+
+`due_date` is nullable `TEXT`. The desktop stores a date-only follow-up as
+`YYYY-MM-DD` for the machine's local calendar day. When both a date and a time
+are entered, the desktop converts the local time to a UTC ISO 8601 timestamp.
+The desktop activity list keeps an incomplete date-only follow-up pending for
+the full local day and marks a timed follow-up overdue once its due time passes.
+
+`create_activity_series` generates 2 to 52 [independent rows](SLICE_8.md)
+in one savepoint, including relationship links, audit and sync history.
+The monthly interval uses the original day as its anchor. Local times in a
+clock gap reject the series. Ambiguous times use the first occurrence.
+No recurrence table, background scheduler or schema change is required.
+Custom fields are saved separately after creation.
+
+[Returned Pocket logs](SLICE_8.md#take-selected-contacts-with-you) become
+completed, linked activities with the recorded instant as `due_date`.
+Import checks `workspaceId` against the local device ID. It commits rows
+and `pocket_log` import markers together, keyed by log ID and device in
+`audit_log`. Deleting an activity preserves its replay marker.
 
 Activity rows are soft-deleted. First-class relationship readiness is stored in
 `activity_links`, which links an activity to a `contact`, `organization`, or
 `deal`. Existing `activities.contact_id` and `activities.deal_id` values are
 mirrored into activity links for compatibility.
+
+The desktop `create_activity` command accepts optional `organization_id` and
+`completed` arguments. The organization is stored in `activity_links` only.
+Quick logs set `completed` to true. Scheduled activities default to incomplete.
+The core commits the activity, links, completion and their audit and sync
+records together. A failure at any step rolls back the entire save.
 
 ### Notes
 
@@ -129,6 +191,13 @@ or `deal`. Each row has `title`, `kind` (`url` or `path`), and `target`. A
 `url` must be `http://` or `https://`. A `path` is a local filesystem path
 stored as text. 900CRM does not copy, upload, or encrypt the referenced file.
 Moving a local file will break that bookmark. Links are soft-deleted.
+Merging contacts moves active bookmarks to the surviving contact and preserves
+each ID and title, including separate bookmarks for the same destination.
+
+The desktop asks for confirmation before opening a supported local document.
+Supported extensions are PDF, TXT, CSV, JSON, DOCX, XLSX, PPTX, ODT, ODS, ODP,
+PNG, JPG, JPEG, WEBP, GIF, BMP, TIF and TIFF. Other stored targets remain
+visible. Windows network shares and mapped network drives are unsupported.
 
 ### Saved Views
 
@@ -141,11 +210,16 @@ and custom-field filters. Activities can save type, status, due bucket, and
 custom-field filters. Reports can save focus (`pipeline`, `activity`, or
 `stale`). Views are soft-deleted.
 
+Contacts, Organizations, Pipeline and Reports can save an owner filter.
+The [saved-view validator](../crates/crm-core/src/services/saved_views.rs)
+accepts `task`, `call`, `meeting`, `email`, `visit`, `whatsapp` and `sms` for
+activities. Contact type filters use `person` or `organization`.
+
 ### Tags
 
 Reusable tags are stored in `tags` with `id`, `name`, `color`, timestamps,
-soft-delete metadata, and `device_id`. Tag names are unique. The default color
-is `#6366f1`.
+soft-delete metadata, and `device_id`. Tag names are unique. Colors use six hexadecimal digits after `#`.
+The default color is `#6366f1`.
 
 The current compatibility model keeps two link stores:
 
@@ -188,13 +262,27 @@ custom field values.
 ### Settings
 
 Application settings are stored as string key-value pairs in `settings`.
+The `seller_rules` key holds a JSON array of enabled follow-up rules.
+An absent key enables none. The desktop computes suggestions on demand.
+Approval creates the task and links and records a `seller_rule` confirmation
+in the audit log. Its source identifier distinguishes the rule and record
+revision so a completed suggestion stays suppressed for that revision.
 Seeded keys include language, currency, theme, date format, notification
 settings, sync configuration placeholders, optional email settings, and MCP
 readiness settings.
 
-Settings values are local data. Email server hostnames, usernames, and
-passwords, if entered by the user, are stored in the local SQLite settings table
-as plain strings.
+Hostnames, ports, usernames and sender addresses are local settings protected by the database encryption choice.
+The optional TCP test takes only the protocol, hostname and port. Saved account
+details from older versions can be cleared separately.
+Mail actions take transient credentials and compare the reviewed endpoints
+to the saved configuration. CalDAV takes the collection URL and credentials
+per publication. These actions create no mailbox, credential or calendar
+mapping tables.
+
+The settings API rejects the retired `smtp_password` and `imap_password` keys.
+Schema 16 deletes those settings and clears the corresponding audit and sync
+values while preserving the history rows. See [Privacy](PRIVACY.md) for the
+limits of this cleanup.
 
 ### Search And Reports
 
@@ -207,6 +295,27 @@ records.
 Reporting and dashboard paths use aggregate queries and indexes over existing
 contacts, organizations, deals, activities, and custom fields. There is no
 separate analytics service.
+
+The [pipeline report](../crates/crm-core/src/storage/reporting.rs) returns
+current counts in `stage_metrics`. For each direct pair in `transition_metrics`,
+`from_count` counts undeleted deals ever observed at the origin. `to_count`
+counts the subset that made that direct move. Each deal contributes at most
+once per pair. With no observations the API uses a zero placeholder for the
+ratio. Check `from_count` before displaying a rate. See the [worked
+example](SELLER_WORKFLOWS.md#read-a-conversion-rate).
+
+Dashboard and Reports classify each incomplete activity once. Date-only values
+use local calendar days. Timed entries use the current instant and local day
+boundaries. Once a time passes it leaves Today and enters Overdue. The next
+seven days start tomorrow. Missing or invalid dates are unscheduled.
+
+The desktop preserves the local clock time when moving a timed activity.
+A repeated clock time uses its first occurrence. A nonexistent time moves
+forward by the clock change. Local lead-time reminders require a time,
+including an explicitly selected midnight. While the desktop is running,
+the reminder service polls once a minute. It checks the current lead time
+again before dispatch and skips completed, date-only and expired entries.
+The same activity and due instant trigger at most one reminder per app run.
 
 ## Audit, Sync, And Accountability
 
@@ -244,7 +353,10 @@ intentional for a single-user local CRM.
 
 `sync_changelog` is an append-only mutation log with entity type, entity ID,
 field name, old value, new value, timestamp, and device ID. It supports the
-offline-first design and future sync reconciliation.
+offline-first design and future sync reconciliation. Contact merges record
+one merge event with the source and surviving IDs. Reassigned deals get a
+fresh modification time. The merge does not create separate sync entries
+for every reassigned relationship.
 
 The desktop app currently exposes sync status and a lightweight trigger status
 path based on local settings. It does not perform real network sync in the
@@ -313,17 +425,17 @@ code or call a model/provider.
 
 Local backups contain:
 
-- `900crm.db`, created with SQLite `VACUUM INTO` for a standalone snapshot;
+- `900crm.db`, a standalone snapshot in the selected protection mode,
 - `metadata.json`, including backup format version, app version, schema version,
-  device ID, creation time, and database filename.
+  device ID, creation time, database filename and encryption flag.
 
-Restore validation checks readable metadata, compatible app and schema versions,
-required core tables, and SQLite `PRAGMA quick_check` on a temporary copy of the
-backup database. Restore replaces the local app database only after explicit
-confirmation.
+[Restore validation](BACKUP_RESTORE.md) checks the format, schema version,
+SQLite integrity and migrated tables and columns on a private copy. The source
+app version is informational. Replacement requires explicit confirmation.
 
-Backups are local files. They are not encrypted by 900CRM and are not uploaded
-by the app.
+Backups inherit workspace encryption by default and may use an independent
+passphrase. Metadata remains readable. Restore preserves the destination
+workspace's protection. Backups stay local.
 
 ## Migration Versions
 
@@ -345,6 +457,10 @@ Current migration history:
 | 12 | `entity_links` for website and local-file bookmarks on contacts, organizations, and deals. |
 | 13 | `saved_views` for named list filters on contacts, organizations, deals, activities, and reports. |
 | 14 | Optional local owner name on `contacts`, `deals`, and `organizations`, plus owner indexes. |
+| 15 | Seed `settings.activity_due_time` with `1` if the key is absent. Date-only and timed follow-ups share the existing `activities.due_date` column. |
+| 16 | Remove legacy mail password settings and clear their old and new values in `audit_log` and `sync_changelog`. |
+| 17 | Observe the current stage of each undeleted deal and record future stage changes in `deal_stage_history`. |
+| 18 | Add one editable quote per deal in `deal_quotes`. |
 
 ## Legacy And Compatibility Caveats
 
@@ -358,8 +474,7 @@ Current migration history:
   when `activity_links` is used.
 - Tags are mirrored across `entity_tags` and `tag_links`.
 - Notes preserve both `content` and `body` compatibility columns.
-- Sync metadata is present, but real multi-device sync is not implemented.
+- [Manual folder merge](FOLDER_MERGE.md) runs separately from sync metadata. Automatic sync remains unavailable.
 - MCP storage readiness is present, but no MCP server/runtime/listener/token
   behavior is implemented.
-- The database is not encrypted by 900CRM. Use operating-system disk encryption
-  where local data at rest needs additional protection.
+- [Database encryption](WORKSPACE_PROTECTION.md) is optional. The app lock alone leaves the SQLite file readable.

@@ -21,7 +21,8 @@ export default defineConfig({
   webServer: {
     command: 'npm --workspace apps/desktop run dev -- --host 127.0.0.1',
     url: 'http://127.0.0.1:1420',
-    reuseExistingServer: !process.env.CI,
+    // A preflight switches build flags between runs and must start its own server.
+    reuseExistingServer: !process.env.CI && process.env.CRM_PREFLIGHT !== '1',
     timeout: 120_000,
   },
 });

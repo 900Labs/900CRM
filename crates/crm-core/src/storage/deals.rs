@@ -221,7 +221,7 @@ pub fn list_deals_windowed(
                contact_id, organization_id, notes, created_at, updated_at, deleted_at, device_id, owner
         FROM deals
         WHERE deleted_at IS NULL
-        ORDER BY created_at DESC
+        ORDER BY created_at DESC, id ASC
         LIMIT ?1 OFFSET ?2
         "#
     } else {
@@ -230,7 +230,7 @@ pub fn list_deals_windowed(
                contact_id, organization_id, notes, created_at, updated_at, deleted_at, device_id, owner
         FROM deals
         WHERE deleted_at IS NULL
-        ORDER BY created_at DESC
+        ORDER BY created_at DESC, id ASC
         "#
     };
 
@@ -534,24 +534,25 @@ pub fn link_deal_to_organization(
 
 /// Returns a [`PipelineSummary`] for each pipeline stage.
 ///
-/// Only active (non-deleted) deals are included. Stages with no deals are
-/// included with `count = 0` and `total_value = 0.0`.
+/// Only observed stages of active (non-deleted) deals are included. Known
+/// aliases share a stage, without changing the original deal records.
 ///
 /// # Errors
 ///
 /// Returns [`CrmError::Database`] on SQL failure.
 pub fn get_pipeline_summary(conn: &Connection) -> CrmResult<Vec<PipelineSummary>> {
-    let mut stmt = conn.prepare(
+    let stage = super::reporting::canonical_stage_sql("stage");
+    let mut stmt = conn.prepare(&format!(
         r#"
         SELECT
-            stage,
+            {stage} AS normalized_stage,
             COUNT(*)                                AS count,
             COALESCE(SUM(value), 0.0)               AS total_value,
             COALESCE(SUM(value * probability / 100.0), 0.0) AS weighted_value
         FROM deals
         WHERE deleted_at IS NULL
-        GROUP BY stage
-        ORDER BY CASE stage
+        GROUP BY normalized_stage
+        ORDER BY CASE normalized_stage
             WHEN 'Lead'        THEN 1
             WHEN 'Qualified'   THEN 2
             WHEN 'Proposal'    THEN 3
@@ -560,8 +561,8 @@ pub fn get_pipeline_summary(conn: &Connection) -> CrmResult<Vec<PipelineSummary>
             WHEN 'Closed Lost' THEN 6
             ELSE 7
         END
-        "#,
-    )?;
+        "#
+    ))?;
 
     let rows = stmt.query_map([], |row| {
         Ok(PipelineSummary {
@@ -579,9 +580,11 @@ pub fn get_pipeline_summary(conn: &Connection) -> CrmResult<Vec<PipelineSummary>
 
 /// Returns the average age in days for active, non-deleted deals.
 pub fn get_average_active_deal_age_days(conn: &Connection) -> CrmResult<f64> {
+    let stage = super::reporting::canonical_stage_sql("stage");
     let average = conn
         .query_row(
-            r#"
+            &format!(
+                r#"
             SELECT AVG(
                 CAST(
                     (julianday('now') - julianday(created_at))
@@ -589,8 +592,9 @@ pub fn get_average_active_deal_age_days(conn: &Connection) -> CrmResult<f64> {
             )
             FROM deals
             WHERE deleted_at IS NULL
-              AND stage NOT IN ('Closed Won', 'Closed Lost')
-            "#,
+              AND {stage} NOT IN ('Closed Won', 'Closed Lost')
+            "#
+            ),
             [],
             |row| row.get::<_, Option<f64>>(0),
         )?

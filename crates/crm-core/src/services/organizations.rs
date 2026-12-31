@@ -37,7 +37,7 @@ impl CrmCore {
         let description = normalize_optional(description);
 
         let device_id = self.device_id.clone();
-        let tx = self.db.conn.unchecked_transaction()?;
+        let tx = self.db.conn.savepoint()?;
         let organization = storage::organizations::create_organization(
             &tx,
             &name,
@@ -130,7 +130,7 @@ impl CrmCore {
         let description = normalize_optional_update(description);
 
         let device_id = self.device_id.clone();
-        let tx = self.db.conn.unchecked_transaction()?;
+        let tx = self.db.conn.savepoint()?;
         let organization = storage::organizations::update_organization(
             &tx,
             id,
@@ -173,7 +173,7 @@ impl CrmCore {
     pub fn delete_organization(&mut self, id: &str) -> CrmResult<()> {
         let before = storage::organizations::get_organization(&self.db.conn, id)?;
         let device_id = self.device_id.clone();
-        let tx = self.db.conn.unchecked_transaction()?;
+        let tx = self.db.conn.savepoint()?;
         storage::organizations::soft_delete_organization(&tx, id)?;
         storage::sync::record_change(
             &tx,

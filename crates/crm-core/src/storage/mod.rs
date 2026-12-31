@@ -21,11 +21,13 @@
 
 pub mod activities;
 pub mod audit;
+pub mod contact_insights;
 pub mod contacts;
 pub mod custom_fields;
 pub mod dashboard;
 pub mod db;
 pub mod deals;
+pub(crate) mod encryption;
 pub mod external_client_permissions;
 pub mod external_clients;
 pub mod links;

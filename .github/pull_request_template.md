@@ -15,6 +15,7 @@ Reference: `docs/OPEN_SOURCE_GUARDRAIL_CHECKLIST.md`
 - [ ] License compatibility of added dependencies reviewed.
 - [ ] Changelog + sprint docs updated chronologically with UTC date.
 - [ ] Public release guardrail scan run or scope exception documented.
+- [ ] Reviewed the PR text, commit messages, author and committer fields, diff and attachments for private data. Used a public no-reply address.
 
 ## Risks / Follow-ups
 - 

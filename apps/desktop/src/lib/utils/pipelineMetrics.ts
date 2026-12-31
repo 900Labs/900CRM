@@ -64,17 +64,6 @@ function startOfUtcDay(time: number): number {
   return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
 }
 
-function isExpectedNext30Days(deal: Pick<Deal, 'expectedCloseDate'>, now: Date): boolean {
-  const closeTime = parseTime(deal.expectedCloseDate);
-  if (closeTime === null) {
-    return false;
-  }
-
-  const start = startOfUtcDay(now.getTime());
-  const end = start + (30 * 24 * 60 * 60 * 1000);
-  return closeTime >= start && closeTime < end;
-}
-
 function average(values: number[]): number | null {
   if (values.length === 0) {
     return null;
@@ -129,13 +118,14 @@ export function buildPipelineForecastMetrics({
   now?: Date;
 }): PipelineForecastMetrics {
   const openDeals = deals.filter((deal) => !isDealClosed(deal));
-  const overdueCloseDateCount = openDeals.filter((deal) => {
-    const closeTime = parseTime(deal.expectedCloseDate);
-    return closeTime !== null && closeTime < startOfUtcDay(now.getTime());
-  }).length;
-  const noCloseDateCount = openDeals.filter((deal) => parseTime(deal.expectedCloseDate) === null).length;
-  const closedWonCount = deals.filter((deal) => deal.stage === 'closedWon').length;
-  const closedLostCount = deals.filter((deal) => deal.stage === 'closedLost').length;
+  const dealsByStage = new Map<DealStage, Deal[]>();
+  for (const deal of deals) {
+    const stageDeals = dealsByStage.get(deal.stage);
+    if (stageDeals) stageDeals.push(deal);
+    else dealsByStage.set(deal.stage, [deal]);
+  }
+  const closedWonCount = dealsByStage.get('closedWon')?.length ?? 0;
+  const closedLostCount = dealsByStage.get('closedLost')?.length ?? 0;
   const closedCount = closedWonCount + closedLostCount;
   const winRate = closedCount > 0 ? closedWonCount / closedCount : null;
 
@@ -143,8 +133,18 @@ export function buildPipelineForecastMetrics({
   let needsFollowUpCount = 0;
   let staleCount = 0;
   let onTrackCount = 0;
+  let overdueCloseDateCount = 0;
+  let noCloseDateCount = 0;
+  const closingSoon: Deal[] = [];
+  const today = startOfUtcDay(now.getTime());
+  const closingSoonEnd = today + (30 * 24 * 60 * 60 * 1000);
 
   for (const deal of openDeals) {
+    const closeTime = parseTime(deal.expectedCloseDate);
+    if (closeTime === null) noCloseDateCount += 1;
+    else if (closeTime < today) overdueCloseDateCount += 1;
+    else if (closeTime < closingSoonEnd) closingSoon.push(deal);
+
     const guidance = guidanceByDealId[deal.id];
     if (guidance?.state === 'overdue') overdueCount += 1;
     if (guidance?.state === 'needsFollowUp') needsFollowUpCount += 1;
@@ -153,8 +153,8 @@ export function buildPipelineForecastMetrics({
   }
 
   const stageMetrics = DEAL_STAGES.map((stage) => {
-    const stageDeals = deals.filter((deal) => deal.stage === stage);
-    const openStageDeals = stageDeals.filter((deal) => !isDealClosed(deal));
+    const stageDeals = dealsByStage.get(stage) ?? [];
+    const openStageDeals = isDealClosed({ stage }) ? [] : stageDeals;
     let stageOverdueCount = 0;
     let stageNeedsFollowUpCount = 0;
     let stageStaleCount = 0;
@@ -226,17 +226,14 @@ export function buildPipelineForecastMetrics({
       })),
     ),
     closingNext30DaysByCurrency: sumByCurrency(
-      openDeals
-        .filter((deal) => isExpectedNext30Days(deal, now))
-        .map((deal) => ({
+      closingSoon.map((deal) => ({
           currency: deal.currency,
           value: weightedForecastValue(deal),
         })),
     ),
     overdueCloseDateCount,
     noCloseDateCount,
-    laterCloseDateCount: openDeals.length - overdueCloseDateCount - noCloseDateCount
-      - openDeals.filter((deal) => isExpectedNext30Days(deal, now)).length,
+    laterCloseDateCount: openDeals.length - overdueCloseDateCount - noCloseDateCount - closingSoon.length,
     atRiskCount: overdueCount + needsFollowUpCount + staleCount,
     overdueCount,
     needsFollowUpCount,

@@ -13,6 +13,7 @@
   import {
     mapGlobalSearchResultToSearchResult,
     searchResultBadgeClass,
+    searchResultHref,
     searchResultTypeLabel,
   } from '$lib/utils/searchResults';
 
@@ -31,6 +32,7 @@
   let inputEl: HTMLInputElement | undefined;
   let debounceTimer: ReturnType<typeof setTimeout> | undefined;
   let searchRequestId = 0;
+  let activeIndex = $state(-1);
 
   const SEARCH_RESULT_LIMIT = 8;
 
@@ -46,6 +48,9 @@
   function handleInput(e: Event) {
     const query = (e.target as HTMLInputElement).value;
     uiStore.setSearchQuery(query);
+    activeIndex = -1;
+    // Results belong to the previous query and must not remain selectable.
+    uiStore.setSearchResults([]);
 
     clearTimeout(debounceTimer);
 
@@ -77,27 +82,53 @@
 
   function handleSelect(result: SearchResult) {
     invalidatePendingSearch();
+    activeIndex = -1;
     onselectresult?.(result);
     uiStore.clearSearch();
     if (inputEl) inputEl.value = '';
   }
 
-  function handleResultMouseDown(e: MouseEvent, result: SearchResult) {
-    e.preventDefault();
-    handleSelect(result);
-  }
-
   function handleKeyDown(e: KeyboardEvent) {
+    if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
     if (e.key === 'Escape') {
+      e.preventDefault();
       invalidatePendingSearch();
       uiStore.closeSearch();
+      activeIndex = -1;
       inputEl?.blur();
+      return;
+    }
+
+    const results = uiStore.searchOpen ? uiStore.searchResults : [];
+    if (!results.length) return;
+
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const step = e.key === 'ArrowDown' ? 1 : -1;
+      let next = activeIndex < 0 && step === -1 ? 0 : activeIndex;
+      for (let count = 0; count < results.length; count++) {
+        next = (next + step + results.length) % results.length;
+        if (searchResultHref(results[next])) {
+          activeIndex = next;
+          document.getElementById(`global-search-result-${next}`)?.scrollIntoView({ block: 'nearest' });
+          break;
+        }
+      }
+    } else if (e.key === 'Enter' && activeIndex >= 0 && activeIndex < results.length) {
+      e.preventDefault();
+      handleSelect(results[activeIndex]);
     }
   }
 
   function handleBlur() {
     invalidatePendingSearch();
-    setTimeout(() => uiStore.closeSearch(), 200);
+    activeIndex = -1;
+    uiStore.closeSearch();
+  }
+
+  function handleFocus(e: FocusEvent) {
+    // A previous blur may have cancelled the request for this query.
+    if ((e.target as HTMLInputElement).value.trim()) handleInput(e);
   }
 
   function typeLabel(type: SearchResult['type']): string {
@@ -123,8 +154,14 @@
       type="search"
       placeholder={placeholder || t('common.search')}
       aria-label={t('common.search')}
+      role="combobox"
+      aria-autocomplete="list"
+      aria-expanded={uiStore.searchOpen && uiStore.searchResults.length > 0}
+      aria-controls={uiStore.searchOpen ? 'global-search-results' : undefined}
+      aria-activedescendant={activeIndex >= 0 && uiStore.searchOpen ? `global-search-result-${activeIndex}` : undefined}
       oninput={handleInput}
       onkeydown={handleKeyDown}
+      onfocus={handleFocus}
       onblur={handleBlur}
       autocomplete="off"
       spellcheck={false}
@@ -139,21 +176,30 @@
 
   <!-- Results dropdown -->
   {#if uiStore.searchOpen && uiStore.searchResults.length > 0}
-    <ul class="search-results" role="listbox" aria-label={t('common.search') + ' results'}>
-      {#each uiStore.searchResults as result (`${result.type}:${result.id}`)}
-        <li
-          class="search-result-item"
-          role="option"
-          aria-selected="false"
-          onmousedown={(e) => handleResultMouseDown(e, result)}
-        >
-          <div class="search-result-text">
-            <span class="search-result-title">{result.title}</span>
-            {#if result.subtitle}
-              <span class="search-result-subtitle">{result.subtitle}</span>
-            {/if}
-          </div>
-          <span class="badge {typeBadgeClass(result.type)}">{typeLabel(result.type)}</span>
+    <ul id="global-search-results" class="search-results" role="listbox" aria-label={t('common.searchResults')}>
+      {#each uiStore.searchResults as result, index (`${result.type}:${result.id}`)}
+        {@const actionable = searchResultHref(result) !== null}
+        <li role="presentation">
+          <button
+            id={`global-search-result-${index}`}
+            type="button"
+            class="search-result-item"
+            class:active={index === activeIndex}
+            role="option"
+            tabindex="-1"
+            disabled={!actionable}
+            aria-selected={index === activeIndex}
+            onmousedown={(e) => e.preventDefault()}
+            onclick={() => handleSelect(result)}
+          >
+            <span class="search-result-text">
+              <bdi class="search-result-title">{result.title}</bdi>
+              {#if result.subtitle}
+                <bdi class="search-result-subtitle">{result.subtitle}</bdi>
+              {/if}
+            </span>
+            <span class="badge {typeBadgeClass(result.type)}">{typeLabel(result.type)}</span>
+          </button>
         </li>
       {/each}
     </ul>
@@ -185,8 +231,8 @@
   }
 
   .search-input {
-    padding-inline-start: var(--space-10);
-    padding-inline-end: var(--space-8);
+    padding-inline-start: var(--space-16);
+    padding-inline-end: var(--space-16);
     height: 32px;
     font-size: var(--text-sm);
     background-color: var(--surface-input);
@@ -215,13 +261,16 @@
     border-radius: var(--border-radius-lg);
     box-shadow: var(--shadow-xl);
     z-index: var(--z-tooltip);
-    overflow: hidden;
+    max-height: calc(100vh - 60px);
+    overflow-y: auto;
     list-style: none;
     animation: scale-in var(--duration-fast) var(--ease-out) forwards;
     transform-origin: top center;
   }
 
   .search-result-item {
+    width: 100%;
+    text-align: start;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -231,8 +280,18 @@
     transition: background-color var(--duration-fast) var(--ease-out);
   }
 
-  .search-result-item:hover {
+  .search-result-item:disabled {
+    cursor: default;
+  }
+
+  .search-result-item:enabled:hover,
+  .search-result-item.active {
     background-color: var(--surface-hover);
+  }
+
+  .search-result-item.active {
+    outline: 2px solid var(--border-focus, currentColor);
+    outline-offset: -2px;
   }
 
   .search-result-text {

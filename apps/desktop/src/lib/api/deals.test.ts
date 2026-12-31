@@ -13,7 +13,9 @@ import {
   createDeal,
   linkDealToOrganization,
   listDealContacts,
+  listAllDeals,
   listDeals,
+  listDealsByStage,
   removeDealContact,
   updateDeal,
 } from './deals';
@@ -117,6 +119,23 @@ describe('deal API', () => {
         reset_owner: true,
       }),
     );
+  });
+
+  it('sends an empty notes string for a cleared description', async () => {
+    invokeMock
+      .mockResolvedValueOnce({ ...backendDeal, notes: 'Original' })
+      .mockResolvedValueOnce({ ...backendDeal, notes: '' })
+      .mockResolvedValueOnce({ ...backendDeal, notes: 'Replacement' });
+
+    await expect(updateDeal('deal-1', {})).resolves.toMatchObject({ description: 'Original' });
+    await expect(updateDeal('deal-1', { description: null })).resolves.toMatchObject({ description: null });
+    await expect(updateDeal('deal-1', { description: 'Replacement' })).resolves.toMatchObject({ description: 'Replacement' });
+
+    expect(invokeMock.mock.calls.map(([, args]) => JSON.parse(JSON.stringify(args)))).toEqual([
+      { id: 'deal-1' },
+      { id: 'deal-1', notes: '' },
+      { id: 'deal-1', notes: 'Replacement' },
+    ]);
   });
 
   it('maps updateDeal organization_id only when supplied', async () => {
@@ -270,6 +289,25 @@ describe('deal API', () => {
     await expect(listDeals({ organizationId: 'org-1' })).resolves.toEqual([
       expect.objectContaining({ id: 'deal-1', organizationId: 'org-1' }),
     ]);
+  });
+
+  it('includes the 501st deal on the board', async () => {
+    const deals = Array.from({ length: 501 }, (_, index) => ({ ...backendDeal, id: `deal-${index}` }));
+    invokeMock.mockImplementation((_command, { limit, offset }) => Promise.resolve(deals.slice(offset, offset + limit)));
+    const grouped = await listDealsByStage();
+    expect(grouped.proposal).toHaveLength(501);
+    expect(grouped.proposal.some((deal) => deal.id === 'deal-500')).toBe(true);
+    expect(invokeMock.mock.calls).toEqual([
+      ['list_deals', { limit: 500, offset: 0 }],
+      ['list_deals', { limit: 500, offset: 500 }],
+    ]);
+  });
+
+  it('fails safely when a list repeats a full page', async () => {
+    const page = Array.from({ length: 200 }, (_, index) => ({ ...backendDeal, id: `deal-${index}` }));
+    invokeMock.mockResolvedValue(page);
+    await expect(listAllDeals()).rejects.toThrow('overlapping pages');
+    expect(invokeMock).toHaveBeenCalledTimes(2);
   });
 
   it('maps add/list/remove deal contact commands', async () => {

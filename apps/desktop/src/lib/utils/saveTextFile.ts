@@ -1,4 +1,5 @@
-import { invoke } from '@tauri-apps/api/core';
+import { invoke, isTauri } from '@tauri-apps/api/core';
+import { pickLocalFile } from '$lib/api/localFile';
 
 export type SaveTextFileResult = 'saved' | 'downloaded' | 'cancelled';
 
@@ -12,7 +13,7 @@ export function downloadTextFile(filename: string, contents: string, mime = 'tex
   document.body.append(link);
   link.click();
   link.remove();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
 export async function saveTextFile(
@@ -20,23 +21,14 @@ export async function saveTextFile(
   contents: string,
   mime = 'text/csv;charset=utf-8',
 ): Promise<SaveTextFileResult> {
-  try {
-    const { save } = await import('@tauri-apps/plugin-dialog');
-    const path = await save({
-      defaultPath: filename,
-      filters: [{ name: 'CSV', extensions: ['csv'] }],
-    });
-    if (typeof path !== 'string' || !path.trim()) {
-      return 'cancelled';
-    }
-
-    await invoke('write_export_text', {
-      file_path: path,
-      contents,
-    });
-    return 'saved';
-  } catch {
+  if (!isTauri()) {
     downloadTextFile(filename, contents, mime);
     return 'downloaded';
   }
+
+  const selected = await pickLocalFile('export_text', { suggested_name: filename });
+  if (!selected) return 'cancelled';
+
+  await invoke('write_export_text', { grant_id: selected.grant_id, contents });
+  return 'saved';
 }

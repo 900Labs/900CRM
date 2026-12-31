@@ -3,12 +3,13 @@
  */
 
 import { invoke } from '@tauri-apps/api/core';
+import type { ActivityType } from './activities';
 
 export type SavedViewEntityType = 'contact' | 'organization' | 'deal' | 'activity' | 'report';
 
 export interface ContactSavedViewFilters {
   search?: string;
-  type?: 'person' | 'organization' | 'task' | 'call' | 'meeting' | 'email' | 'visit' | 'whatsapp' | 'sms';
+  type?: 'person' | 'organization' | ActivityType;
   lifecycle?: 'lead' | 'customer';
   country?: string;
   customFieldDefId?: string;
@@ -42,7 +43,7 @@ interface BackendSavedView {
 
 interface BackendFilters {
   search?: string;
-  type?: 'person' | 'organization' | 'task' | 'call' | 'meeting' | 'email' | 'visit' | 'whatsapp' | 'sms';
+  type?: ContactSavedViewFilters['type'];
   lifecycle?: 'lead' | 'customer';
   country?: string;
   custom_field_def_id?: string;

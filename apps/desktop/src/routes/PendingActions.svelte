@@ -4,6 +4,7 @@
    */
 
   import { onMount } from 'svelte';
+  import { SvelteSet } from 'svelte/reactivity';
   import { t } from '$lib/i18n';
   import {
     approveProposedAction,
@@ -23,7 +24,7 @@
   let decisionBusyById = $state<Record<string, 'approve' | 'reject'>>({});
   let decisionErrorsById = $state<Record<string, string>>({});
   let pageMessage = $state<{ type: 'success' | 'error'; text: string } | null>(null);
-  const decidedActionIds = new Set<string>();
+  const decidedActionIds = new SvelteSet<string>();
 
   onMount(() => {
     void loadActions();
@@ -395,7 +396,7 @@
     padding: var(--space-1) var(--space-3);
     border-radius: 9999px;
     background-color: var(--color-warning-50);
-    color: var(--color-warning-600);
+    color: var(--text-warning);
     font-size: var(--text-xs);
     font-weight: var(--weight-semibold);
   }
@@ -433,7 +434,7 @@
   .decision-error {
     margin: var(--space-2) 0 0;
     max-width: 240px;
-    color: var(--color-danger-600);
+    color: var(--text-danger);
     font-size: var(--text-xs);
     line-height: var(--leading-relaxed);
   }

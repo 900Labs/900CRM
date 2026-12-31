@@ -107,9 +107,9 @@ git rebase upstream/main
 
 | Tool | Version | How to install |
 |---|---|---|
-| Node.js | 20 or later | [nodejs.org](https://nodejs.org/) |
+| Node.js | 20.19+ on 20.x, 22.13+ on 22.x, or 24+ | [nodejs.org](https://nodejs.org/) |
 | npm | 10 or later | Included with Node.js |
-| Rust (stable) | 1.70 or later | [rustup.rs](https://rustup.rs/) |
+| Rust (stable) | 1.89 or later | [rustup.rs](https://rustup.rs/) |
 | Git | Any recent version | [git-scm.com](https://git-scm.com/) |
 
 Platform-specific system dependencies are listed in the [README Quick Start](README.md#quick-start).
@@ -122,7 +122,6 @@ Platform-specific system dependencies are listed in the [README Quick Start](REA
 | `svelte.svelte-vscode` | Svelte 5 syntax, linting, and component intelligence |
 | `esbenp.prettier-vscode` | Auto-format on save |
 | `tauri-apps.tauri-vscode` | Tauri-specific snippets and helpers |
-| `EditorConfig.EditorConfig` | Respects `.editorconfig` settings |
 
 ### Useful Commands
 
@@ -137,7 +136,7 @@ npm run dev
 npm run check
 
 # Check the Rust workspace
-cargo check --workspace
+cargo check --locked --workspace
 
 # Lint the frontend workspace
 npm run lint
@@ -146,13 +145,13 @@ npm run lint
 npm run format
 
 # Run Rust linting
-cargo clippy --workspace -- -D warnings
+cargo clippy --locked --workspace -- -D warnings
 
 # Format Rust code
 cargo fmt --all
 
 # Run Rust unit and integration tests
-cargo test --workspace
+cargo test --locked --workspace
 
 # Run frontend tests (vitest)
 npm run test
@@ -164,10 +163,10 @@ npm run build
 npm run tauri -- build
 ```
 
-`npm run lint` uses ESLint's flat config for JavaScript repo tooling and config
-files (`.js`, `.mjs`, and `.cjs`). TypeScript and Svelte diagnostics are covered
-by `npm run check`; extending ESLint to those file types should add the required
-parser/plugin dependencies in the same change.
+`npm run lint` checks JavaScript, TypeScript, and Svelte files with ESLint.
+The command fails on any error or warning. CI, local release preflight and the
+release workflow use this same command.
+`npm run check` also runs Svelte and TypeScript diagnostics.
 
 ---
 
@@ -213,8 +212,8 @@ Understanding where things live helps you know where to make changes.
 │   │       ├── services/         # Application services
 │   │       ├── search/           # Search support
 │   │       └── import_export/    # CSV import/export support
-│   ├── crm-mcp/                  # MCP integration placeholder
-│   └── crm-sdk/                  # SDK placeholder
+│   ├── crm-mcp/                  # Optional local MCP server
+│   └── crm-sdk/                  # Read-only local SDK
 ├── scripts/                      # Root verification helpers
 ├── plugins/                      # Plugin directory (v2.0 planned)
 │   └── README.md                 # Plugin development guide
@@ -233,7 +232,7 @@ Consistent code style makes the project easier to read and review for everyone, 
 ### Rust
 
 - **Formatting:** Run `cargo fmt --all` before committing. CI will reject unformatted code.
-- **Linting:** Run `cargo clippy --workspace -- -D warnings`. Fix all warnings. Do not use `#[allow(...)]` without a comment explaining why.
+- **Linting:** Run `cargo clippy --locked --workspace -- -D warnings`. Fix all warnings. Do not use `#[allow(...)]` without a comment explaining why.
 - **Documentation:** All public functions, structs, enums, and traits must have `///` doc comments. Explain *what* the item does and *why* it exists.
 
   ```rust
@@ -251,7 +250,7 @@ Consistent code style makes the project easier to read and review for everyone, 
   }
   ```
 
-- **Error handling:** Use `anyhow::Result` for commands; use `thiserror` for domain-specific error types. Do not use `.unwrap()` or `.expect()` in production code — use `?` or explicit handling.
+- **Error handling:** Use the existing `CrmResult` and `CrmError` types for core errors. Desktop commands return errors through their existing result types. Do not use `.unwrap()` or `.expect()` in production code — use `?` or explicit handling.
 - **No unsafe code** without prior discussion. If you believe it is necessary, open an issue first.
 
 ### TypeScript
@@ -389,56 +388,51 @@ on first launch. Data from v1.0.0 is fully preserved.
 
 ```bash
 # Run all Rust unit and integration tests
-cargo test --workspace
+cargo test --locked --workspace
 
 # Run a specific Rust test
-cargo test --workspace test_contact_import_utf8
+cargo test --locked --workspace test_contact_import_utf8
 
 # Run frontend unit tests (vitest)
 npm run test
 
+# Install the browser used by the smoke suite
+npx playwright install chromium
+
 # Run browser smoke tests (Playwright Chromium against Vite)
 npm run test:e2e
 
-# Run frontend tests in watch mode
-npm run test -- --watch
+# Build and profile synthetic large lists at 4x and 6x CPU slowdown
+npm run test:low-resource
+
+# Run frontend library tests in watch mode from the desktop workspace
+(cd apps/desktop && ../../node_modules/.bin/vitest --watch src/lib)
 
 # Type-check the frontend
 npm run check
 ```
 
+The frontend test wrapper runs Vitest against `src` and fails when no tests are found.
+It does not forward extra arguments, so use the direct Vitest command above for watch mode.
+The browser smoke suite uses a test-only IPC shim and does not exercise native windows or dialogs.
+
+Keep [low-resource checks](docs/LOW_RESOURCE.md) in the development cycle.
+When changing lists, queries or rendering, include a scaling test that keeps
+the requested rows fixed while unrelated history grows. Review the report
+under `dist/low-resource/` and repeat unexpected slowdowns on the same host.
+Check both whole-query input and typing, and compare retained JavaScript
+memory across equivalent runs. Use the installed Linux trial for app and
+WebView memory. Include the backup cancellation path in candidate comparisons.
+Compare [phase peaks](docs/LOW_RESOURCE.md#reading-native-memory) from
+the same probe revision and check the app and WebKit at the same instant.
+When a fixture changes, compare both versions with the same records and
+readiness checks. Record any test-only adjustments to the older build.
+For keyboard or live region changes, verify focus, the destination and
+the announced result in an installed app as well as both browser engines.
+
 ### Writing Rust Tests
 
-Add unit tests at the bottom of each file in a `#[cfg(test)]` module:
-
-```rust
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use tempfile::tempdir;
-
-    #[test]
-    fn test_contact_creates_and_retrieves() {
-        let dir = tempdir().unwrap();
-        let db_path = dir.path().join("test.db");
-        let conn = open_database(&db_path).unwrap();
-
-        let new_contact = NewContact {
-            name: "Amara Diallo".to_string(),
-            email: Some("amara@example.com".to_string()),
-            phone: None,
-            tags: vec!["lead".to_string()],
-        };
-
-        let contact = create_contact(&conn, new_contact).unwrap();
-        assert_eq!(contact.name, "Amara Diallo");
-        assert_eq!(contact.email, Some("amara@example.com".to_string()));
-
-        let retrieved = get_contact(&conn, contact.id).unwrap();
-        assert_eq!(retrieved.id, contact.id);
-    }
-}
-```
+Add unit tests in a `#[cfg(test)]` module or integration tests in the relevant crate's `tests` directory. See `crates/crm-core/tests/activity_reminders.rs` for an existing example.
 
 ### Writing Frontend Tests (vitest)
 
@@ -477,8 +471,15 @@ When adding new code, write tests for:
 
 ### Before You Open a PR
 
-1. All tests pass: `cargo test --workspace` and `npm run test`
-2. No lint errors: `npm run lint` and `cargo clippy --workspace -- -D warnings`
+Start a short-lived branch from the latest `main`. Before the first push,
+review `git log --format=fuller origin/main..HEAD` and
+`git diff origin/main...HEAD` locally. Check both identities on every
+commit, including any trailers, and use your public display name and GitHub
+no-reply address. Check the [privacy checklist](docs/OPEN_SOURCE_GUARDRAIL_CHECKLIST.md#workflow-guardrails)
+again after adding commits or attachments. Keep raw logs private.
+
+1. All tests pass: `cargo test --locked --workspace` and `npm run test`
+2. Both `npm run lint` and `cargo clippy --locked --workspace -- -D warnings` pass without errors or warnings.
 3. Code is formatted: `npm run format` and `cargo fmt --all`
 4. If your change touches the UI, include a screenshot or screen recording
 5. Update documentation affected by your change
@@ -498,28 +499,38 @@ Fill in all sections of the PR template:
 
 1. A maintainer will review your PR within 5 business days (larger PRs may take longer).
 2. Reviewers may request changes. This is normal — it is how we make the code better together.
-3. Once approved and CI passes, a maintainer will merge.
+3. Keep the branch current with the base. Once review and CI pass, a maintainer will squash-merge the PR and verify CI on `main`.
 4. Your contribution will appear in the next release's changelog.
 
 ### CI Requirements
 
-Initial GitHub Actions CI runs on `ubuntu-latest` for pull requests and pushes
-to `main`. It is a verification workflow only; release installers and
-cross-platform packaging are not built by CI yet.
+GitHub Actions CI runs for pull requests and pushes to `main`.
+The Ubuntu verification job runs the checks below, release guardrails, and sample release metadata generation.
+Rust check, clippy, and tests also run on Ubuntu, Windows, and macOS.
+A separate Ubuntu 22.04 container builds a debug Linux deb as a bundle smoke test.
+CI requires the Rust vulnerability checks for both lockfiles and the production npm audit to pass.
 
-See [Release Readiness](docs/RELEASE.md) for the current release status, manual
-verification checklist, and future packaging artifacts.
+The manually dispatched release workflow builds Windows and Linux packages separately.
+See [Release Readiness](docs/RELEASE.md) for release status and manual verification.
 
-All PRs must pass:
-- `npm run lint` — ESLint for JavaScript repo tooling/config files
+For a compiled Chromium and WebKit run after the production build, follow
+[Consolidated acceptance](docs/ACCEPTANCE.md). The CI browser job uses
+Chromium with both default and opt-in updater settings.
+
+The verification job runs these commands.
+
+- `npm run lint` checks JavaScript, TypeScript, and Svelte files with zero warnings allowed.
+- `node scripts/locale-review.mjs` checks language keys and placeholders.
 - `npm run check` — TypeScript and Svelte diagnostics
 - `npm run test` — Frontend unit tests
 - `npm run build` — Frontend production build
+- `npm run test:low-resource:built` checks large lists in the compiled frontend, including complete performance samples.
+- `python3 -B scripts/low-resource/test_linux_vm_report.py` checks how the Linux desktop trial handles missing or invalid results and flags performance goals.
 - `npm run test:e2e` — Browser smoke tests for the Vite-rendered app shell and hash routes
 - `cargo fmt --all -- --check` — Rust formatting check
-- `cargo clippy --workspace -- -D warnings` — Rust linting
-- `cargo check --workspace` — Rust workspace compile check
-- `cargo test --workspace` — Rust unit tests
+- `cargo clippy --locked --workspace -- -D warnings` — Rust linting
+- `cargo check --locked --workspace` — Rust workspace compile check
+- `cargo test --locked --workspace` — Rust unit tests
 
 ---
 
@@ -527,7 +538,7 @@ All PRs must pass:
 
 ### Bug Reports
 
-If you find a bug, [open an issue](https://github.com/900Labs/900CRM/issues/new?template=bug_report.md) using the bug report template. Include:
+If you find a bug, [open an issue](https://github.com/900Labs/900CRM/issues/new?template=bug_report.yml) using the bug report template. Include:
 
 - What you expected to happen
 - What actually happened
@@ -537,7 +548,7 @@ If you find a bug, [open an issue](https://github.com/900Labs/900CRM/issues/new?
 
 ### Feature Requests
 
-Have an idea for something 900CRM should do? [Open a feature request](https://github.com/900Labs/900CRM/issues/new?template=feature_request.md). Describe the problem you are solving, how you imagine the feature working, and why it would be useful — especially in low-connectivity contexts.
+Have an idea for something 900CRM should do? [Open a feature request](https://github.com/900Labs/900CRM/issues/new?template=feature_request.yml). Describe the problem you are solving, how you imagine the feature working, and why it would be useful — especially in low-connectivity contexts.
 
 ### Code Contributions
 
@@ -562,6 +573,8 @@ We need more test coverage, particularly for:
 ---
 
 ## Translation Guide
+
+Run `node scripts/locale-review.mjs` to check dictionary keys and placeholders and prepare the [offline language review sheet](docs/LOCALIZATION.md). Keep reviewer notes outside the repository.
 
 All user-facing strings live in JSON files under `apps/desktop/src/lib/i18n/`. Adding a new language requires only five steps.
 
@@ -677,7 +690,7 @@ If you are interested in shaping the plugin API design before it is implemented,
 
 ### Bug Reports
 
-Use the [bug report template](https://github.com/900Labs/900CRM/issues/new?template=bug_report.md). A good bug report includes:
+Use the [bug report template](https://github.com/900Labs/900CRM/issues/new?template=bug_report.yml). A good bug report includes:
 
 1. **Clear title** — describe the problem in one sentence (e.g., "App crashes when importing CSV with Arabic characters")
 2. **Steps to reproduce** — numbered steps, as specific as possible
@@ -690,7 +703,7 @@ The more specific your report, the faster we can diagnose and fix the issue.
 
 ### Feature Requests
 
-Use the [feature request template](https://github.com/900Labs/900CRM/issues/new?template=feature_request.md). A good feature request explains:
+Use the [feature request template](https://github.com/900Labs/900CRM/issues/new?template=feature_request.yml). A good feature request explains:
 
 1. **The problem** — what are you currently unable to do?
 2. **Your proposed solution** — how you imagine the feature working

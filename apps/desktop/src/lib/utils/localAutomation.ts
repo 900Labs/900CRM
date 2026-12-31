@@ -120,12 +120,6 @@ function activityHref(activity: Activity): string {
   return '/activities';
 }
 
-function hasPendingContactActivity(activities: Activity[], contactId: string): boolean {
-  return activities.some(
-    (activity) => activity.contactId === contactId && activity.status !== 'completed',
-  );
-}
-
 export function buildDashboardAttentionQueue({
   activities,
   deals = [],
@@ -141,6 +135,20 @@ export function buildDashboardAttentionQueue({
   now?: Date;
   limit?: number;
 }): DashboardAttentionQueue {
+  // Keep the original activity order for nextDealActivity while scanning the
+  // complete activity set only once, regardless of the owner filter.
+  const activitiesByDeal = new Map<string, Activity[]>();
+  const contactsWithPendingActivity = new Set<string>();
+  for (const activity of activities) {
+    if (activity.dealId) {
+      const linked = activitiesByDeal.get(activity.dealId);
+      if (linked) linked.push(activity);
+      else activitiesByDeal.set(activity.dealId, [activity]);
+    }
+    if (activity.contactId && activity.status !== 'completed') {
+      contactsWithPendingActivity.add(activity.contactId);
+    }
+  }
   const dealById = new Map(deals.map((deal) => [deal.id, deal]));
   const leadById = new Map(leads.map((lead) => [lead.id, lead]));
   const visibleDeals = deals.filter((deal) => matchesRecordOwner(deal.owner, owner));
@@ -178,7 +186,7 @@ export function buildDashboardAttentionQueue({
   const dealItems = visibleDeals
     .filter((deal) => !isDealClosed(deal))
     .filter((deal) => !nextDealActivity(
-      activities.filter((activity) => activity.dealId === deal.id),
+      activitiesByDeal.get(deal.id) ?? [],
       now,
     ))
     .sort((left, right) => Date.parse(left.updatedAt) - Date.parse(right.updatedAt))
@@ -191,7 +199,7 @@ export function buildDashboardAttentionQueue({
 
   const leadItems = visibleLeads
     .filter((lead) => lead.type === 'person' && lead.lifecycle === 'lead')
-    .filter((lead) => !hasPendingContactActivity(activities, lead.id))
+    .filter((lead) => !contactsWithPendingActivity.has(lead.id))
     .sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt))
     .map((lead) => ({
       id: `lead:${lead.id}`,

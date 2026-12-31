@@ -67,6 +67,24 @@ describe('import wizard helpers', () => {
     });
   });
 
+  it('maps contact export metadata and leaves the organization ID unmapped', () => {
+    expect(
+      suggestImportMapping('contacts', [
+        'first_name',
+        'contact_type',
+        'lifecycle',
+        'owner',
+        'organization_id',
+      ]),
+    ).toEqual({
+      first_name: 'first_name',
+      contact_type: 'contact_type',
+      lifecycle: 'lifecycle',
+      owner: 'owner',
+      organization_id: null,
+    });
+  });
+
   it('suggests organization mappings from common CSV headers', () => {
     expect(
       suggestImportMapping('organizations', [
@@ -250,6 +268,20 @@ describe('import wizard helpers', () => {
     ).toEqual({
       'VIP Tier': null,
       'custom:VIP Tier#field-vip-tier': 'custom:VIP Tier#field-vip-tier',
+    });
+  });
+
+  it('keeps canonical custom export headers out of the built-in fields', () => {
+    expect(suggestImportMapping(
+      'contacts',
+      ['first_name', 'city', 'custom:City', 'email', 'custom:Backup email'],
+      [{ ...contactCustomFields[0], field_name: 'City' }],
+    )).toEqual({
+      first_name: 'first_name',
+      city: 'city',
+      'custom:City': 'custom:City',
+      email: 'email',
+      'custom:Backup email': null,
     });
   });
 

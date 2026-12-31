@@ -10,6 +10,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 
 import {
   createContact,
+  getContact,
   listContacts,
   listContactDuplicateCandidates,
   mergeContacts,
@@ -39,6 +40,23 @@ const backendContact = {
 describe('contacts API', () => {
   beforeEach(() => {
     invokeMock.mockReset();
+  });
+
+  it.each([
+    ['name', 'first_name'],
+    ['organization', 'org_name'],
+    ['type', 'contact_type'],
+    ['lifecycle', 'lifecycle'],
+    ['createdAt', 'created_at'],
+    ['updatedAt', 'updated_at'],
+  ] as const)('maps %s sorting to %s without dropping filters', async (sortBy, column) => {
+    invokeMock.mockResolvedValueOnce({ contacts: [], total: 0, page: 1, per_page: 50 });
+    await listContacts({ sortBy, sortDir: 'desc', lifecycle: 'lead', owner: 'North' });
+    expect(invokeMock).toHaveBeenCalledWith('list_contacts', {
+      params: expect.objectContaining({
+        sort_by: column, sort_dir: 'desc', filter_lifecycle: 'lead', filter_owner: 'North',
+      }),
+    });
   });
 
   it('maps contact duplicate candidate commands', async () => {
@@ -167,7 +185,6 @@ describe('contacts API', () => {
         type: 'person',
         tags: [],
         notes: null,
-        website: null,
         address: null,
         owner: 'Samira',
       }),
@@ -209,6 +226,43 @@ describe('contacts API', () => {
         reset_owner: true,
       }),
     );
+  });
+
+  it('distinguishes cleared, omitted, and set text while keeping address parts separate', async () => {
+    let record = {
+      ...backendContact,
+      address: '12 Market Road',
+      city: 'Lagos',
+      country: 'Nigeria',
+      notes: 'Original notes',
+      owner: 'Samira',
+    };
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === 'update_contact') {
+        // Match the native IPC JSON serialization of optional arguments.
+        const { reset_owner: resetOwner, ...patch } = JSON.parse(JSON.stringify(args));
+        record = { ...record, ...patch };
+        if (resetOwner) record.owner = '';
+      }
+      return record;
+    });
+
+    const contact = await getContact(record.id);
+    expect(contact).toMatchObject({ address: '12 Market Road', city: 'Lagos', country: 'Nigeria' });
+    await updateContact(record.id, { address: contact.address, email: null, notes: 'Replacement' });
+    await updateContact(record.id, { phone: null, country: null, owner: undefined });
+    await expect(getContact(record.id)).resolves.toMatchObject({
+      email: null,
+      phone: null,
+      address: '12 Market Road',
+      city: 'Lagos',
+      country: null,
+      notes: 'Replacement',
+      owner: 'Samira',
+    });
+    expect(record.email).toBe('');
+    expect(record.phone).toBe('');
+    expect(record.country).toBe('');
   });
 
   it('maps setContactLifecycle to the dedicated command', async () => {

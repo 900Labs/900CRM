@@ -17,12 +17,10 @@ export interface AppSettings {
   smtpHost: string;
   smtpPort: number;
   smtpUsername: string;
-  smtpPassword: string;
   smtpFrom: string;
   imapHost: string;
   imapPort: number;
   imapUsername: string;
-  imapPassword: string;
 }
 
 export type SettingKey = keyof AppSettings;
@@ -55,8 +53,6 @@ function toBackendKey(key: SettingKey): string {
       return 'smtp_port';
     case 'smtpUsername':
       return 'smtp_username';
-    case 'smtpPassword':
-      return 'smtp_password';
     case 'smtpFrom':
       return 'smtp_from';
     case 'imapHost':
@@ -65,8 +61,6 @@ function toBackendKey(key: SettingKey): string {
       return 'imap_port';
     case 'imapUsername':
       return 'imap_username';
-    case 'imapPassword':
-      return 'imap_password';
     default:
       return key;
   }
@@ -113,12 +107,10 @@ function mapSettings(map: BackendSettingsMap): AppSettings {
     smtpHost: map.smtp_host || '',
     smtpPort: parsePort(map.smtp_port, 587),
     smtpUsername: map.smtp_username || '',
-    smtpPassword: map.smtp_password || '',
     smtpFrom: map.smtp_from || '',
     imapHost: map.imap_host || '',
     imapPort: parsePort(map.imap_port, 993),
     imapUsername: map.imap_username || '',
-    imapPassword: map.imap_password || '',
   };
 }
 
@@ -166,8 +158,6 @@ function parseSettingValue<K extends SettingKey>(key: K, value: string | undefin
       return parsePort(value, 587) as AppSettings[K];
     case 'smtpUsername':
       return (value || '') as AppSettings[K];
-    case 'smtpPassword':
-      return (value || '') as AppSettings[K];
     case 'smtpFrom':
       return (value || '') as AppSettings[K];
     case 'imapHost':
@@ -175,8 +165,6 @@ function parseSettingValue<K extends SettingKey>(key: K, value: string | undefin
     case 'imapPort':
       return parsePort(value, 993) as AppSettings[K];
     case 'imapUsername':
-      return (value || '') as AppSettings[K];
-    case 'imapPassword':
       return (value || '') as AppSettings[K];
     default:
       return value as AppSettings[K];

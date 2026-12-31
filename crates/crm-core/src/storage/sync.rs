@@ -184,6 +184,15 @@ pub fn get_all_pending_changes(conn: &Connection) -> CrmResult<Vec<SyncChange>> 
     Ok(changes)
 }
 
+/// Counts changelog entries that have not been marked synced.
+pub(crate) fn count_pending_changes(conn: &Connection) -> CrmResult<u32> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*) FROM sync_changelog WHERE synced_at IS NULL",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
 /// Marks pending changelog rows as synced.
 pub fn mark_changes_synced(conn: &Connection) -> CrmResult<u64> {
     let now = now_iso8601();

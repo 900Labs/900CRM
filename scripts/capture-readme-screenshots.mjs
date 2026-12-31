@@ -1,19 +1,25 @@
 #!/usr/bin/env node
-/* global fetch, window, HashChangeEvent, document */
+/* global fetch, window, document */
 
 import { chromium } from '@playwright/test';
 import { spawn } from 'node:child_process';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { readSchemaVersion } from './ci/schema-version.mjs';
 
 const BASE_URL = 'http://127.0.0.1:1420';
 const ASSET_DIR = 'docs/assets/readme';
 const VIEWPORT = { width: 1600, height: 1000 };
+const { version: appVersion } = JSON.parse(
+  await readFile(new URL('../apps/desktop/src-tauri/tauri.conf.json', import.meta.url), 'utf8'),
+);
+const schemaVersion = readSchemaVersion();
 
 const shots = [
   {
-    route: '/settings',
+    route: '/settings/data',
     file: '900crm-data-management.png',
+    viewport: { width: 960, height: 1254 },
     waitFor: 'Settings',
     waitForText: 'Backup & Restore',
     scrollTo: 'Backup & Restore',
@@ -27,18 +33,21 @@ const shots = [
   {
     route: '/pipeline',
     file: '900crm-pipeline.png',
+    viewport: { width: 1980, height: 1540 },
     waitFor: 'Pipeline',
     waitForText: 'Market inventory rollout',
   },
   {
     route: '/activities',
     file: '900crm-activities.png',
+    viewport: { width: 1440, height: 554 },
     waitFor: 'Activities',
     waitForText: 'Prepare renewal proposal',
   },
   {
-    route: '/dashboard',
+    route: '/',
     file: '900crm-dashboard.png',
+    viewport: { width: 1440, height: 674 },
     waitFor: 'Dashboard',
     waitForText: 'Prepare renewal proposal',
   },
@@ -86,9 +95,12 @@ async function captureScreenshots() {
   page.on('pageerror', (error) => {
     console.error(`[browser:pageerror] ${error.message}`);
   });
+  // Keep the synthetic schedule stable across capture dates.
+  await page.clock.setFixedTime(new Date(2026, 6, 2, 10));
   await installScreenshotShim(page, process.env.DEBUG_README_SCREENSHOTS === '1');
 
   for (const shot of shots) {
+    await page.setViewportSize(shot.viewport ?? VIEWPORT);
     await navigateHashRoute(page, shot.route);
     try {
       await page.getByRole('heading', { name: shot.waitFor }).first().waitFor();
@@ -140,23 +152,6 @@ async function captureScreenshots() {
 }
 
 async function navigateHashRoute(page, route) {
-  if (route === '/') {
-    await page.goto(`${BASE_URL}/#/contacts`, { waitUntil: 'networkidle' });
-    await page.reload({ waitUntil: 'networkidle' });
-    await page.getByRole('heading', { name: 'Contacts' }).first().waitFor();
-    await page.evaluate(() => {
-      window.location.hash = '/';
-      window.dispatchEvent(new HashChangeEvent('hashchange'));
-    });
-    return;
-  }
-
-  if (route === '/dashboard') {
-    await page.goto(BASE_URL, { waitUntil: 'networkidle' });
-    await page.reload({ waitUntil: 'networkidle' });
-    return;
-  }
-
   await page.goto(`${BASE_URL}/#${route}`, { waitUntil: 'networkidle' });
   await page.reload({ waitUntil: 'networkidle' });
 }
@@ -175,25 +170,19 @@ async function prepareShot(page, file) {
   }
 
   if (file === '900crm-pipeline.png') {
-    await page.locator('.page-header').getByRole('button', { name: 'Add Deal' }).click();
-    const dialog = page.getByRole('dialog', { name: 'Add Deal' });
-    await dialog.getByLabel('Deal Name').fill('Market inventory rollout');
-    await dialog.getByLabel('Value').fill('18400');
-    await dialog.getByLabel('Description').fill('Starter pipeline opportunity for a local market cooperative.');
-    await dialog.getByRole('button', { name: 'Save' }).click();
-    await dialog.waitFor({ state: 'hidden' });
+    await page.getByRole('combobox', { name: 'Sort deals' }).selectOption({ label: 'Next activity' });
   }
 
   if (file === '900crm-activities.png') {
     await page.locator('.page-header').getByRole('button', { name: /^Add Activity$/ }).click();
     const quickAddForm = page.getByRole('form', { name: 'Add Activity' });
-    await quickAddForm.getByLabel('Subject').fill('Prepare renewal proposal');
+    await quickAddForm.getByLabel('Subject').fill('Check delivery options');
     await quickAddForm.getByRole('button', { name: 'Add', exact: true }).click();
+    await page.getByText('Check delivery options', { exact: true }).waitFor();
   }
 }
 
 async function waitForDashboardReady(page) {
-  await stabilizeDashboardFromShim(page);
   await page.waitForFunction(() => document.querySelectorAll('.dashboard-page .skeleton').length === 0);
   await page.waitForFunction(() => {
     const text = document.querySelector('.dashboard-page')?.textContent ?? '';
@@ -202,175 +191,12 @@ async function waitForDashboardReady(page) {
   await page.locator('.dashboard-activity .activity-item').first().waitFor();
   await page.getByText('Prepare renewal proposal').first().waitFor();
   await page.getByText('$69,000').first().waitFor();
-  await page.getByText('100.0%').first().waitFor();
-}
-
-async function stabilizeDashboardFromShim(page) {
-  await page.evaluate(async () => {
-    const internals = window.__TAURI_INTERNALS__;
-    if (!internals?.invoke) {
-      throw new Error('Missing Tauri screenshot shim');
-    }
-
-    const [stats, pipelineReport, activityReport, upcomingActivities] = await Promise.all([
-      internals.invoke('get_dashboard_stats'),
-      internals.invoke('get_pipeline_conversion_report'),
-      internals.invoke('get_activity_funnel_report'),
-      internals.invoke('list_upcoming_activities', { limit: 10 }),
-    ]);
-
-    const formatNumber = (value) => new Intl.NumberFormat('en-US').format(value);
-    const formatCurrency = (value) => new Intl.NumberFormat('en-US', {
-      style: 'currency',
-      currency: 'USD',
-      maximumFractionDigits: 0,
-    }).format(value);
-    const formatPercent = (ratio) => `${(ratio * 100).toFixed(1)}%`;
-
-    const statValues = new Map([
-      ['Total Contacts', formatNumber((stats.total_contacts ?? 0) + (stats.total_organizations ?? 0))],
-      ['Active Deals', formatNumber(stats.active_deals ?? 0)],
-      ['Pipeline Value', formatCurrency(stats.pipeline_value ?? 0)],
-      ['Upcoming Tasks', formatNumber(stats.upcoming_activities ?? 0)],
-    ]);
-
-    for (const card of document.querySelectorAll('.stat-card')) {
-      const label = card.querySelector('.stat-label')?.textContent?.trim();
-      const value = label ? statValues.get(label) : undefined;
-      if (!value) continue;
-      card.querySelectorAll('.skeleton').forEach((node) => node.remove());
-      let valueNode = card.querySelector('.stat-value');
-      if (!valueNode) {
-        valueNode = document.createElement('p');
-        valueNode.className = 'stat-value';
-        card.append(valueNode);
-      }
-      valueNode.textContent = value;
-    }
-
-    const summaryValues = new Map([
-      ['Closed Won', formatNumber(pipelineReport.closed_won ?? 0)],
-      ['Open Deals', formatNumber(pipelineReport.open_deals ?? 0)],
-      ['Pending', formatNumber(activityReport.pending_activities ?? 0)],
-      ['Overdue Rate', formatPercent(activityReport.overdue_rate ?? 0)],
-    ]);
-
-    for (const summary of document.querySelectorAll('.summary-stat')) {
-      const label = summary.querySelector('.summary-stat-label')?.textContent?.trim();
-      const value = label ? summaryValues.get(label) : undefined;
-      if (value) {
-        summary.querySelector('.summary-stat-value').textContent = value;
-      }
-    }
-
-    const pipelineCard = [...document.querySelectorAll('.report-card')]
-      .find((card) => card.querySelector('.section-title')?.textContent?.trim() === 'Pipeline Conversion');
-    if (pipelineCard) {
-      pipelineCard.querySelector('.report-kpi-value').textContent = formatPercent(pipelineReport.overall_win_rate ?? 0);
-      renderMetricList(
-        pipelineCard,
-        (pipelineReport.stage_metrics ?? [])
-          .filter((metric) => metric.count > 0)
-          .map((metric) => ({
-            label: metric.stage,
-            value: formatNumber(metric.count),
-            ratio: metric.stage_share ?? 0,
-          })),
-      );
-    }
-
-    const activityCard = [...document.querySelectorAll('.report-card')]
-      .find((card) => card.querySelector('.section-title')?.textContent?.trim() === 'Activity Funnel');
-    if (activityCard) {
-      activityCard.querySelector('.report-kpi-value').textContent = formatPercent(activityReport.completion_rate ?? 0);
-      renderMetricList(
-        activityCard,
-        (activityReport.by_type ?? [])
-          .filter((metric) => metric.total > 0)
-          .map((metric) => ({
-            label: titleCase(metric.activity_type),
-            value: formatPercent(metric.completion_rate ?? 0),
-            ratio: metric.completion_rate ?? 0,
-          })),
-      );
-    }
-
-    const activityFeed = document.querySelector('.dashboard-activity .activity-feed');
-    if (activityFeed) {
-      const firstActivities = upcomingActivities.slice(0, 3);
-      activityFeed.innerHTML = [
-        '<ul class="activity-list" role="list">',
-        ...firstActivities.map((activity) => `
-          <li class="activity-item" style="display: flex; align-items: flex-start; gap: 1rem; padding: 0.75rem 0; border-bottom: 1px solid var(--border-subtle);">
-            <div class="activity-icon-wrap" style="color: var(--color-primary-500); width: 28px; height: 28px; border-radius: 50%; background: var(--surface-hover); display: flex; align-items: center; justify-content: center; flex-shrink: 0;" aria-hidden="true">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M9 11l3 3L22 4M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
-              </svg>
-            </div>
-            <div class="activity-content" style="flex: 1; min-width: 0;">
-              <p class="activity-subject" style="margin: 0; font-size: var(--text-sm); font-weight: var(--weight-medium); color: var(--text-primary);">${escapeHtml(activity.title)}</p>
-              <div class="activity-meta" style="display: flex; gap: 0.5rem; flex-wrap: wrap; font-size: var(--text-xs); color: var(--text-tertiary);">
-                <span class="activity-type-label">${escapeHtml(titleCase(activity.activity_type))}</span>
-                <span class="activity-dot" aria-hidden="true">.</span>
-                <span class="activity-time">Upcoming</span>
-              </div>
-            </div>
-            <span class="badge badge-neutral activity-status">Pending</span>
-          </li>
-        `),
-        '</ul>',
-      ].join('');
-    }
-
-    function renderMetricList(card, metrics) {
-      card.querySelector('.report-empty')?.remove();
-      card.querySelector('.metric-list')?.remove();
-      const list = document.createElement('ul');
-      list.className = 'metric-list';
-      list.setAttribute('role', 'list');
-      for (const metric of metrics.slice(0, 6)) {
-        const row = document.createElement('li');
-        row.className = 'metric-row';
-        row.innerHTML = `
-          <div class="metric-row-header" style="display: flex; align-items: center; justify-content: space-between; gap: 1rem; font-size: var(--text-xs);">
-            <span class="metric-label">${escapeHtml(metric.label)}</span>
-            <span class="metric-value" style="font-weight: var(--weight-medium); color: var(--text-primary);">${escapeHtml(metric.value)}</span>
-          </div>
-          <div class="metric-bar-track" style="width: 100%; height: 6px; border-radius: 999px; background: var(--surface-hover); overflow: hidden;">
-            <span class="metric-bar-fill" style="display: block; height: 100%; border-radius: inherit; background: var(--color-primary-500); width: ${Math.max(0, Math.min(100, metric.ratio * 100))}%"></span>
-          </div>
-        `;
-        row.style.display = 'flex';
-        row.style.flexDirection = 'column';
-        row.style.gap = '0.5rem';
-        list.append(row);
-      }
-      list.style.display = 'flex';
-      list.style.flexDirection = 'column';
-      list.style.gap = '0.75rem';
-      card.append(list);
-    }
-
-    function titleCase(value) {
-      return String(value)
-        .replace(/[-_]/g, ' ')
-        .replace(/\b\w/g, (letter) => letter.toUpperCase());
-    }
-
-    function escapeHtml(value) {
-      return String(value)
-        .replaceAll('&', '&amp;')
-        .replaceAll('<', '&lt;')
-        .replaceAll('>', '&gt;')
-        .replaceAll('"', '&quot;')
-        .replaceAll("'", '&#39;');
-    }
-  });
 }
 
 async function installScreenshotShim(page, debugEnabled) {
-  await page.addInitScript((debug) => {
+  await page.addInitScript(({ debug, appVersion, schemaVersion }) => {
     const timestamp = '2026-06-24T12:00:00.000Z';
+    const callTime = new Date(2026, 6, 2, 14, 30).toISOString();
     if (debug) {
       console.debug('[readme-shim] installed');
     }
@@ -399,7 +225,7 @@ async function installScreenshotShim(page, debugEnabled) {
 
     const activities = [
       activity('activity-001', 'task', 'Prepare renewal proposal', 'Confirm quantities and delivery dates.', '2026-07-01', false, 'contact-002', 'deal-002'),
-      activity('activity-002', 'call', 'Call Amina about inventory rollout', 'Review rollout timeline and offline import needs.', '2026-07-02', false, 'contact-001', 'deal-001'),
+      activity('activity-002', 'call', 'Call Amina about inventory rollout', 'Review rollout timeline and offline import needs.', callTime, false, 'contact-001', 'deal-001'),
       activity('activity-003', 'meeting', 'Clinic onboarding review', 'Walk through contact tagging and backup plan.', '2026-07-06', false, 'contact-003', 'deal-003'),
       activity('activity-004', 'email', 'Send pilot summary', 'Share next steps and pricing summary.', '2026-06-20', true, 'contact-005', 'deal-005'),
     ];
@@ -421,6 +247,10 @@ async function installScreenshotShim(page, debugEnabled) {
           console.debug(`[readme-shim] ${cmd}`);
         }
         switch (cmd) {
+          case 'get_protection_status':
+            return { workspace_encrypted: false, app_lock_enabled: false, locked: false };
+          case 'get_deal_quote':
+            return null;
           case 'get_settings':
             return {
               language: 'en',
@@ -464,25 +294,55 @@ async function installScreenshotShim(page, debugEnabled) {
             return organizations;
           case 'list_deals':
             return deals;
-          case 'create_deal': {
-            const created = deal(
-              `deal-${deals.length + 1}`,
-              stringArg(args, 'title'),
-              numberArg(args, 'value'),
-              stringArg(args, 'currency', 'USD'),
-              stringArg(args, 'stage', 'Lead'),
-              numberArg(args, 'probability', 10),
-              nullableStringArg(args, 'expected_close'),
-              nullableStringArg(args, 'contact_id'),
-              nullableStringArg(args, 'organization_id'),
-            );
-            deals.push(created);
-            return created;
-          }
           case 'get_pipeline_summary':
             return pipelineSummary();
           case 'list_activities':
             return activities;
+          case 'list_activity_day_schedule':
+            return activities.map(({ id, due_date, completed, created_at, updated_at }) =>
+              ({ id, due_date, completed, created_at, updated_at }));
+          case 'get_activity_day_rows':
+            return activities.filter((row) => args.activity_ids.includes(row.id));
+          case 'get_activity_day_labels': {
+            if (!Array.isArray(args?.activity_ids) || args.activity_ids.length > 15) {
+              throw new Error('Invalid Day page');
+            }
+            const requested = new Set(args.activity_ids);
+            const visible = activities.filter(({ id, deleted_at }) => requested.has(id) && !deleted_at);
+            const visibleIds = new Set(visible.map(({ id }) => id));
+            const relatedIds = { contact: new Set(), organization: new Set(), deal: new Set() };
+            for (const { contact_id, deal_id } of visible) {
+              if (contact_id) relatedIds.contact.add(contact_id);
+              if (deal_id) relatedIds.deal.add(deal_id);
+            }
+            for (const { activity_id, entity_type, entity_id, deleted_at } of activityLinks) {
+              if (visibleIds.has(activity_id) && !deleted_at) relatedIds[entity_type].add(entity_id);
+            }
+            return {
+              contacts: contacts.filter(({ id, deleted_at }) => relatedIds.contact.has(id) && !deleted_at)
+                .map(({ id, first_name, last_name, email }) => ({ id, first_name, last_name, email })),
+              organizations: organizations.filter(({ id, deleted_at }) => relatedIds.organization.has(id) && !deleted_at)
+                .map(({ id, name }) => ({ id, name })),
+              deals: deals.filter(({ id, deleted_at }) => relatedIds.deal.has(id) && !deleted_at)
+                .map(({ id, title }) => ({ id, name: title })),
+            };
+          }
+          case 'list_contact_duplicate_page':
+            return { candidates: [], total: 0 };
+          case 'list_contact_insights': {
+            const ids = new Set(args.contact_ids);
+            const open = deals.filter((deal) => ids.has(deal.contact_id) && !['Closed Won', 'Closed Lost'].includes(deal.stage));
+            const pending = activities.filter((row) => !row.completed).flatMap((row) => {
+              const related = new Set(activityLinks
+                .filter((link) => link.activity_id === row.id && link.entity_type === 'contact' && !link.deleted_at)
+                .map((link) => link.entity_id));
+              related.add(row.contact_id);
+              return [...related].filter((id) => ids.has(id)).map((contact_id) => ({
+                contact_id, activity_id: row.id, title: row.title, due_date: row.due_date, created_at: row.created_at,
+              }));
+            });
+            return { open_deal_contact_ids: [...new Set(open.map((deal) => deal.contact_id))], pending, next_cursor: null };
+          }
           case 'create_activity': {
             const created = activity(
               `activity-${activities.length + 1}`,
@@ -499,10 +359,22 @@ async function installScreenshotShim(page, debugEnabled) {
           }
           case 'list_upcoming_activities':
             return activities.filter((item) => !item.completed).slice(0, 10);
+          case 'list_activities_for_deals': {
+            const ids = new Set(args.deal_ids);
+            const linked = activityLinks.filter((link) => link.entity_type === 'deal' && ids.has(link.entity_id));
+            return activities.filter((row) => ids.has(row.deal_id) || linked.some((link) => link.activity_id === row.id));
+          }
+          case 'list_activity_links_for_activities':
+            return activityLinks.filter((link) => args.activity_ids.includes(link.activity_id));
+          case 'list_saved_views':
+          case 'list_reminder_activities':
+            return [];
           case 'list_activity_links':
             return activityLinks.filter((item) => item.activity_id === args?.activity_id);
           case 'list_custom_field_defs':
           case 'list_custom_field_values_for_type':
+          case 'get_seller_rules':
+          case 'list_seller_rule_drafts':
           case 'list_contact_duplicate_candidates':
           case 'list_recent_audit_log':
           case 'list_pending_proposed_actions':
@@ -520,8 +392,9 @@ async function installScreenshotShim(page, debugEnabled) {
             return {
               backup_dir: args?.backup_dir ?? 'Selected backup folder',
               created_at: timestamp,
-              app_version: '1.0.0',
-              schema_version: 7,
+              app_version: appVersion,
+              schema_version: schemaVersion,
+              encrypted: false,
               device_id: 'readme-screenshot-device',
             };
           case 'restore_local_backup_to_app_data':
@@ -644,11 +517,6 @@ async function installScreenshotShim(page, debugEnabled) {
       return value.length > 0 ? value : null;
     }
 
-    function numberArg(args, key, fallback = 0) {
-      const value = args?.[key];
-      return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
-    }
-
     function listContacts(args) {
       const params = pageArgs(args);
       const filterType = typeof params.filter_type === 'string' ? params.filter_type : undefined;
@@ -684,7 +552,7 @@ async function installScreenshotShim(page, debugEnabled) {
           { currency: 'USD', total_value: pipelineValue, deal_count: openDeals.length },
         ],
         upcoming_activities: activities.filter((item) => !item.completed).length,
-        overdue_activities: 0,
+        overdue_activities: 1,
       };
     }
 
@@ -754,5 +622,5 @@ async function installScreenshotShim(page, debugEnabled) {
         },
       };
     }
-  }, debugEnabled);
+  }, { debug: debugEnabled, appVersion, schemaVersion });
 }

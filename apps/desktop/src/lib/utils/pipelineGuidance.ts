@@ -1,5 +1,6 @@
 import type { Activity } from '$lib/api/activities';
 import type { Deal } from '$lib/api/deals';
+import { isActivityOverdue as isDuePast, parseActivityDue } from './activityDue';
 
 export type PipelineGuidanceState =
   | 'closedWon'
@@ -58,47 +59,63 @@ export function dealStageAgeDays(
   return daysBetween(updatedTime, now.getTime());
 }
 
+function activityDeadline(value: Activity['dueDate'] | undefined): number | null {
+  const due = parseActivityDue(value);
+  if (!due) return null;
+  if (due.kind === 'datetime') return due.at;
+  // All-day work stays pending until the next local midnight, even on 23/25-hour days.
+  return new Date(due.at).setHours(24, 0, 0, 0) - 1;
+}
+
 export function nextDealActivity(
   activities: Activity[],
   _now: Date = new Date(),
 ): Activity | null {
-  return [...activities]
-    .filter((activity) => activity.status !== 'completed')
-    .sort((left, right) => {
-      const leftDue = parseTime(left.dueDate);
-      const rightDue = parseTime(right.dueDate);
+  let next: Activity | null = null;
+  let earliestDue = Infinity;
+  let latestUnscheduledUpdate = -Infinity;
+  for (const activity of activities) {
+    if (activity.status === 'completed') continue;
 
-      if (leftDue !== null && rightDue !== null) {
-        return leftDue - rightDue;
+    const due = activityDeadline(activity.dueDate);
+    if (due !== null) {
+      if (due < earliestDue) {
+        earliestDue = due;
+        next = activity;
       }
-
-      if (leftDue !== null) {
-        return -1;
+    } else if (earliestDue === Infinity) {
+      const updated = parseTime(activity.updatedAt) ?? parseTime(activity.createdAt) ?? 0;
+      if (updated > latestUnscheduledUpdate) {
+        latestUnscheduledUpdate = updated;
+        next = activity;
       }
+    }
+  }
+  return next;
+}
 
-      if (rightDue !== null) {
-        return 1;
-      }
-
-      return (parseTime(right.updatedAt) ?? parseTime(right.createdAt) ?? 0)
-        - (parseTime(left.updatedAt) ?? parseTime(left.createdAt) ?? 0);
-    })[0] ?? null;
+/** Use the drawer's next activity and preserve board order for equal due times. */
+export function sortDealsByNextActivity(
+  deals: readonly Deal[],
+  guidanceByDealId: Readonly<Record<string, PipelineGuidance>>,
+): Deal[] {
+  // Parse each due date just once, without reordering the store's stage array.
+  return deals.map((deal) => {
+    const activity = guidanceByDealId[deal.id]?.nextActivity;
+    const due = activityDeadline(activity?.dueDate);
+    // Scheduled, then undated pending, then no pending activity.
+    const group = due !== null ? 0 : activity ? 1 : 2;
+    return { deal, group, due: due ?? 0 };
+  })
+    .sort((a, b) => a.group - b.group || a.due - b.due)
+    .map(({ deal }) => deal);
 }
 
 export function isActivityOverdue(
   activity: Pick<Activity, 'status' | 'dueDate'> | null,
   now: Date = new Date(),
 ): boolean {
-  if (!activity || activity.status === 'completed') {
-    return false;
-  }
-
-  if (activity.status === 'overdue') {
-    return true;
-  }
-
-  const dueTime = parseTime(activity.dueDate);
-  return dueTime !== null && dueTime < startOfUtcDay(now.getTime());
+  return activity !== null && isDuePast(activity.dueDate, activity.status === 'completed', now);
 }
 
 export function derivePipelineGuidance({

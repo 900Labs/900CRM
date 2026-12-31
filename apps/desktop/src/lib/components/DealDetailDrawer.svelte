@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
   import type { Activity } from '$lib/api/activities';
   import type { Deal } from '$lib/api/deals';
   import { t } from '$lib/i18n';
@@ -11,6 +10,7 @@
   import { formatCurrency, formatDate, formatPercent, formatRelativeTime } from '$lib/utils/formatters';
   import { settingsStore } from '$lib/stores/settings';
   import { navigateHash } from '$lib/utils/hashRouter';
+  import { keyboardOverlayFocus } from '$lib/utils/keyboardOverlayFocus';
   import { activityStore } from '$lib/stores/activities';
   import {
     deriveRecordNextStep,
@@ -21,6 +21,7 @@
 
   let {
     deal,
+    suspended = false,
     guidance,
     activities = [],
     activitiesLoading = false,
@@ -33,6 +34,7 @@
     onrefresh,
   }: {
     deal: Deal;
+    suspended?: boolean;
     guidance: PipelineGuidance | null;
     activities?: Activity[];
     activitiesLoading?: boolean;
@@ -44,9 +46,6 @@
     onaddfollowup?: () => void;
     onrefresh?: () => void;
   } = $props();
-
-  let drawerEl = $state<HTMLDivElement | undefined>(undefined);
-  let previousFocus: Element | null = null;
 
   const weightedForecast = $derived(
     formatCurrency(
@@ -159,62 +158,19 @@
     }
   }
 
-  function focusFirstElement() {
-    const first = drawerEl?.querySelector<HTMLElement>(
-      'button:not([disabled]), a[href], input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex="0"]'
-    );
-    (first ?? drawerEl)?.focus();
-  }
-
   function handleGlobalKeyDown(event: KeyboardEvent) {
-    if (event.key === 'Escape') {
+    if (!suspended && event.key === 'Escape' && !event.defaultPrevented && !event.isComposing) {
+      event.preventDefault();
       close();
-      return;
-    }
-
-    if (event.key !== 'Tab' || !drawerEl) {
-      return;
-    }
-
-    const focusable = drawerEl.querySelectorAll<HTMLElement>(
-      'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
-    );
-
-    if (focusable.length === 0) {
-      event.preventDefault();
-      drawerEl.focus();
-      return;
-    }
-
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
-
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first.focus();
     }
   }
-
-  onMount(() => {
-    previousFocus = document.activeElement;
-    requestAnimationFrame(focusFirstElement);
-    document.addEventListener('keydown', handleGlobalKeyDown);
-
-    return () => {
-      document.removeEventListener('keydown', handleGlobalKeyDown);
-      if (previousFocus instanceof HTMLElement && document.contains(previousFocus)) {
-        previousFocus.focus();
-      }
-      previousFocus = null;
-    };
-  });
 </script>
+
+<svelte:document onkeydown={handleGlobalKeyDown} />
 
 <div
   class="drawer-backdrop"
+  inert={suspended}
   role="presentation"
   onclick={handleBackdropClick}
 >
@@ -224,22 +180,22 @@
     aria-modal="true"
     aria-labelledby="deal-drawer-title"
     tabindex="-1"
-    bind:this={drawerEl}
+    use:keyboardOverlayFocus
   >
     <header class="drawer-header">
       <div>
         <p class="drawer-eyebrow">{t('deals.guidance.drawerEyebrow')}</p>
-        <h2 id="deal-drawer-title" class="drawer-title">{deal.name}</h2>
+        <h2 id="deal-drawer-title" class="drawer-title"><bdi>{deal.name}</bdi></h2>
       </div>
       <div class="drawer-header-actions">
         <button class="btn btn-secondary btn-sm" type="button" onclick={openDealPage}>
           {t('deals.openDeal')}
         </button>
-      <button class="btn btn-ghost btn-sm" type="button" onclick={close} aria-label={t('common.close')}>
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-          <path d="M18 6 6 18M6 6l12 12"/>
-        </svg>
-      </button>
+        <button class="icon-btn drawer-close" type="button" onclick={close} aria-label={t('common.close')}>
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M12 4L4 12M4 4l8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          </svg>
+        </button>
       </div>
     </header>
 
@@ -260,19 +216,19 @@
     <dl class="deal-facts">
       <div>
         <dt>{t('deals.value')}</dt>
-        <dd>{formattedValue}</dd>
+        <dd><bdi>{formattedValue}</bdi></dd>
       </div>
       <div>
         <dt>{t('deals.guidance.weightedForecast')}</dt>
-        <dd>{weightedForecast}</dd>
+        <dd><bdi>{weightedForecast}</bdi></dd>
       </div>
       <div>
         <dt>{t('deals.probability')}</dt>
-        <dd>{formatPercent(deal.probability)}</dd>
+        <dd><bdi dir="ltr">{formatPercent(deal.probability)}</bdi></dd>
       </div>
       <div>
         <dt>{t('deals.expectedClose')}</dt>
-        <dd>{expectedClose}</dd>
+        <dd><bdi>{expectedClose}</bdi></dd>
       </div>
       <div>
         <dt>{t('deals.guidance.stageAge')}</dt>
@@ -284,21 +240,21 @@
       </div>
       <div>
         <dt>{t('deals.contact')}</dt>
-        <dd>{primaryContactName ?? t('common.none')}</dd>
+        <dd><bdi>{primaryContactName ?? t('common.none')}</bdi></dd>
       </div>
       <div>
         <dt>{t('contacts.organization')}</dt>
-        <dd>{organizationName ?? t('common.none')}</dd>
+        <dd><bdi>{organizationName ?? t('common.none')}</bdi></dd>
       </div>
       <div>
         <dt>{t('common.created')}</dt>
-        <dd>{formatDate(deal.createdAt, settingsStore.dateFormat as 'MMM D, YYYY', settingsStore.language)}</dd>
+        <dd><bdi>{formatDate(deal.createdAt, settingsStore.dateFormat as 'MMM D, YYYY', settingsStore.language)}</bdi></dd>
       </div>
     </dl>
 
     <section class="drawer-section" aria-labelledby="deal-description-heading">
       <h3 id="deal-description-heading">{t('deals.description')}</h3>
-      <p>{deal.description ?? t('deals.guidance.noDescription')}</p>
+      <p><bdi>{deal.description ?? t('deals.guidance.noDescription')}</bdi></p>
     </section>
 
     <section class="drawer-section" aria-labelledby="deal-activity-heading">
@@ -324,21 +280,27 @@
 </div>
 
 <style>
+  .drawer-backdrop[inert] {
+    visibility: hidden;
+  }
+
   .drawer-backdrop {
     position: fixed;
     inset: 0;
     z-index: 30;
     display: flex;
     justify-content: flex-end;
-    background-color: rgb(15 23 42 / 0.36);
+    background-color: var(--surface-overlay);
   }
 
   .deal-drawer {
-    width: min(520px, 100vw);
-    height: 100%;
+    inline-size: min(520px, 100vw);
+    block-size: 100%;
     overflow-y: auto;
+    overscroll-behavior: contain;
     padding: var(--space-6);
-    background-color: var(--surface-card);
+    background-color: var(--surface-modal);
+    border-inline-start: var(--border-width) solid var(--border-default);
     box-shadow: var(--shadow-lg);
   }
 
@@ -350,10 +312,19 @@
     margin-block-end: var(--space-5);
   }
 
+  .drawer-header > div:first-child {
+    min-inline-size: 0;
+  }
+
   .drawer-header-actions {
     display: flex;
     align-items: center;
     gap: var(--space-2);
+    flex-shrink: 0;
+  }
+
+  .drawer-close {
+    flex: none;
   }
 
   .drawer-eyebrow {
@@ -369,6 +340,7 @@
     color: var(--text-primary);
     font-size: var(--text-xl);
     line-height: var(--leading-tight);
+    overflow-wrap: anywhere;
   }
 
   .guidance-card {
@@ -402,28 +374,30 @@
     color: var(--text-secondary);
     font-size: var(--text-sm);
     line-height: 1.5;
+    overflow-wrap: anywhere;
   }
 
-  .drawer-inline-error {
+  .drawer-section .drawer-inline-error {
     padding: var(--space-3);
+    border: var(--border-width) solid var(--health-danger-border);
     border-radius: var(--radius-md);
-    background-color: var(--color-danger-50);
-    color: var(--text-danger);
+    background-color: var(--health-danger-bg);
+    color: var(--health-danger-fg);
   }
 
   .guidance-success {
-    border-color: #BFE4CC;
-    background-color: #E8F5EC;
+    border-color: var(--health-success-border);
+    background-color: var(--health-success-bg);
   }
 
   .guidance-warning {
-    border-color: #F4D1A1;
-    background-color: #FEF3E2;
+    border-color: var(--health-warning-border);
+    background-color: var(--health-warning-bg);
   }
 
   .guidance-danger {
-    border-color: #F0B8B2;
-    background-color: #FFF0F0;
+    border-color: var(--health-danger-border);
+    background-color: var(--health-danger-bg);
   }
 
   .deal-facts {
@@ -448,12 +422,10 @@
 
   .deal-facts dd {
     margin: 0;
-    overflow: hidden;
     color: var(--text-primary);
     font-size: var(--text-sm);
     font-weight: var(--weight-semibold);
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
 
   .drawer-section {
@@ -472,12 +444,24 @@
 
   @media (max-width: 640px) {
     .deal-drawer {
-      width: 100vw;
+      inline-size: 100vw;
       padding: var(--space-5);
+      border-inline-start: 0;
     }
 
     .deal-facts {
       grid-template-columns: 1fr;
+    }
+  }
+
+  @media (max-width: 420px) {
+    .drawer-header,
+    .drawer-section-header {
+      flex-wrap: wrap;
+    }
+
+    .drawer-header-actions {
+      margin-inline-start: auto;
     }
   }
 </style>

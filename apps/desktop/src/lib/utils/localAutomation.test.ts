@@ -43,8 +43,9 @@ function contact(overrides: Partial<Contact> = {}): Contact {
     lifecycle: 'lead',
     tags: [],
     notes: null,
-    website: null,
     address: null,
+    city: null,
+    country: null,
     createdAt: '2026-07-01T08:00:00Z',
     updatedAt: '2026-07-01T08:00:00Z',
     deletedAt: null,
@@ -289,4 +290,29 @@ describe('local automation helpers', () => {
       'Owned kit',
     ]);
   });
+  it('indexes a large activity set without scanning it once per deal or lead', () => {
+    let relationshipReads = 0;
+    const unrelated = Array.from({ length: 10_000 }, (_, i) => {
+      const value = activity({ id: `unrelated-${i}`, dealId: null, contactId: null, dueDate: null });
+      Object.defineProperty(value, 'dealId', { get() { relationshipReads++; return null; } });
+      Object.defineProperty(value, 'contactId', { get() { relationshipReads++; return null; } });
+      return value;
+    });
+    const deals = Array.from({ length: 601 }, (_, i) => deal({ id: `deal-${i}` }));
+    const leads = Array.from({ length: 601 }, (_, i) => contact({ id: `lead-${i}` }));
+    const queue = buildDashboardAttentionQueue({
+      activities: [
+        ...unrelated,
+        activity({ id: 'deal-pending', dealId: 'deal-0', dueDate: null }),
+        activity({ id: 'deal-completed', dealId: 'deal-1', status: 'completed' }),
+        activity({ id: 'lead-pending', dealId: null, contactId: 'lead-0', dueDate: null }),
+        activity({ id: 'lead-completed', dealId: null, contactId: 'lead-1', status: 'completed' }),
+      ], deals, leads, now: NOW, limit: 3,
+    });
+    expect(queue.dealCount).toBe(600);
+    expect(queue.leadCount).toBe(600);
+    expect(queue.items.map((item) => item.id)).toEqual(['deal:deal-1', 'deal:deal-2', 'deal:deal-3']);
+    expect(relationshipReads).toBeLessThan(100_000);
+  });
+
 });

@@ -1,4 +1,7 @@
-use crm_core::storage::activities::{Activity, ActivityLink};
+use crm_core::services::{ActivitySeriesFrequency, NewActivity};
+use crm_core::storage::activities::{
+    Activity, ActivityDayLabels, ActivityDayScheduleRow, ActivityLink,
+};
 use tauri::State;
 
 use crate::AppState;
@@ -9,6 +12,8 @@ const DEFAULT_LIST_ACTIVITIES_LIMIT: u32 = 200;
 const MAX_LIST_ACTIVITIES_LIMIT: u32 = 500;
 
 #[tauri::command(rename_all = "snake_case")]
+// Preserve the flat arguments used by existing desktop clients.
+#[allow(clippy::too_many_arguments)]
 pub async fn create_activity(
     state: State<'_, AppState>,
     activity_type: String,
@@ -17,15 +22,51 @@ pub async fn create_activity(
     due_date: Option<String>,
     contact_id: Option<String>,
     deal_id: Option<String>,
+    organization_id: Option<String>,
+    completed: Option<bool>,
 ) -> Result<Activity, String> {
     let mut core = super::lock_core(&state)?;
-    core.create_activity(
+    core.create_activity_with_context(NewActivity {
         activity_type,
         title,
         description,
         due_date,
         contact_id,
         deal_id,
+        organization_id,
+        completed: completed.unwrap_or(false),
+    })
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+#[allow(clippy::too_many_arguments)]
+pub async fn create_activity_series(
+    state: State<'_, AppState>,
+    activity_type: String,
+    title: String,
+    description: Option<String>,
+    due_date: String,
+    contact_id: Option<String>,
+    deal_id: Option<String>,
+    organization_id: Option<String>,
+    frequency: ActivitySeriesFrequency,
+    count: u32,
+) -> Result<Vec<Activity>, String> {
+    let mut core = super::lock_core(&state)?;
+    core.create_activity_series(
+        NewActivity {
+            activity_type,
+            title,
+            description,
+            due_date: Some(due_date),
+            contact_id,
+            deal_id,
+            organization_id,
+            completed: false,
+        },
+        frequency,
+        count,
     )
     .map_err(|e| e.to_string())
 }
@@ -43,10 +84,50 @@ pub async fn list_activities(
     state: State<'_, AppState>,
     limit: Option<u32>,
     offset: Option<u32>,
+    related_entity_type: Option<String>,
+    related_entity_id: Option<String>,
 ) -> Result<Vec<Activity>, String> {
     let core = super::lock_core(&state)?;
     let window = list_activities_limit(limit);
-    core.list_activities_windowed(window, offset.unwrap_or(0))
+    let offset = offset.unwrap_or(0);
+    match (related_entity_type, related_entity_id) {
+        (None, None) => core.list_activities_windowed(window, offset),
+        (Some(kind), Some(id)) => core.list_activities_for_entity_windowed(
+            &kind,
+            &id,
+            window.unwrap_or(DEFAULT_LIST_ACTIVITIES_LIMIT),
+            offset,
+        ),
+        _ => return Err("Activity relationship requires a type and an ID".into()),
+    }
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn list_activity_day_schedule(
+    state: State<'_, AppState>,
+) -> Result<Vec<ActivityDayScheduleRow>, String> {
+    let core = super::lock_core(&state)?;
+    core.list_activity_day_schedule().map_err(|e| e.to_string())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn get_activity_day_rows(
+    state: State<'_, AppState>,
+    activity_ids: Vec<String>,
+) -> Result<Vec<Activity>, String> {
+    let core = super::lock_core(&state)?;
+    core.get_activity_day_rows(&activity_ids)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn get_activity_day_labels(
+    state: State<'_, AppState>,
+    activity_ids: Vec<String>,
+) -> Result<ActivityDayLabels, String> {
+    let core = super::lock_core(&state)?;
+    core.get_activity_day_labels(&activity_ids)
         .map_err(|e| e.to_string())
 }
 
@@ -54,10 +135,17 @@ pub async fn list_activities(
 pub async fn list_activities_for_deals(
     state: State<'_, AppState>,
     deal_ids: Vec<String>,
+    limit: Option<u32>,
+    offset: Option<u32>,
 ) -> Result<Vec<Activity>, String> {
     let core = super::lock_core(&state)?;
-    core.list_activities_for_deal_ids(deal_ids)
-        .map_err(|e| e.to_string())
+    let window = limit.or(offset.map(|_| DEFAULT_LIST_ACTIVITIES_LIMIT));
+    core.list_activities_for_deal_ids_windowed(
+        &deal_ids,
+        window.and_then(|limit| list_activities_limit(Some(limit))),
+        offset.unwrap_or(0),
+    )
+    .map_err(|e| e.to_string())
 }
 
 fn list_activities_limit(limit: Option<u32>) -> Option<u32> {
@@ -96,6 +184,24 @@ pub async fn list_upcoming_activities(
     let core = super::lock_core(&state)?;
     core.list_upcoming_activities(upcoming_activities_limit(limit))
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn list_reminder_activities(
+    state: State<'_, AppState>,
+    after: String,
+    before: String,
+    limit: Option<u32>,
+    offset: Option<u32>,
+) -> Result<Vec<Activity>, String> {
+    let core = super::lock_core(&state)?;
+    core.list_reminder_activities_windowed(
+        &after,
+        &before,
+        upcoming_activities_limit(limit),
+        offset.unwrap_or(0),
+    )
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -191,10 +297,17 @@ pub async fn list_activity_links(
 pub async fn list_activity_links_for_activities(
     state: State<'_, AppState>,
     activity_ids: Vec<String>,
+    limit: Option<u32>,
+    offset: Option<u32>,
 ) -> Result<Vec<ActivityLink>, String> {
     let core = super::lock_core(&state)?;
-    core.list_activity_links_for_activities(activity_ids)
-        .map_err(|e| e.to_string())
+    let window = limit.or(offset.map(|_| DEFAULT_LIST_ACTIVITIES_LIMIT));
+    core.list_activity_links_for_activities_windowed(
+        &activity_ids,
+        window.and_then(|limit| list_activities_limit(Some(limit))),
+        offset.unwrap_or(0),
+    )
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command(rename_all = "snake_case")]

@@ -1,5 +1,9 @@
-use crm_core::storage::contacts::{
-    Contact, ContactDuplicateCandidate, ContactListParams, ContactListResult,
+use crm_core::storage::{
+    contact_insights::ContactListInsights,
+    contacts::{
+        Contact, ContactDuplicateCandidate, ContactDuplicatePage, ContactListParams,
+        ContactListResult,
+    },
 };
 use tauri::State;
 
@@ -56,6 +60,18 @@ pub async fn list_contacts(
 ) -> Result<ContactListResult, String> {
     let core = lock_core(&state)?;
     core.list_contacts(params).map_err(|e| e.to_string())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn list_contact_insights(
+    state: State<'_, AppState>,
+    contact_ids: Vec<String>,
+    cursor: Option<String>,
+    limit: u32,
+) -> Result<ContactListInsights, String> {
+    let core = lock_core(&state)?;
+    core.list_contact_insights(&contact_ids, cursor.as_deref(), limit)
+        .map_err(|e| e.to_string())
 }
 
 // Preserve the existing field-level IPC command shape for frontend callers.
@@ -127,6 +143,17 @@ pub async fn list_contact_duplicate_candidates(
 ) -> Result<Vec<ContactDuplicateCandidate>, String> {
     let core = lock_core(&state)?;
     core.list_contact_duplicate_candidates()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn list_contact_duplicate_page(
+    state: State<'_, AppState>,
+    offset: u64,
+    limit: u32,
+) -> Result<ContactDuplicatePage, String> {
+    let core = lock_core(&state)?;
+    core.list_contact_duplicate_page(offset, limit)
         .map_err(|e| e.to_string())
 }
 

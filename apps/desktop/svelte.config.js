@@ -3,7 +3,8 @@ import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 
 /** @type {import('@sveltejs/kit').Config} */
 const config = {
-  preprocess: vitePreprocess({ style: false }),
+  // Strip TypeScript optional parameters before Rollup parses the generated JS.
+  preprocess: vitePreprocess({ script: true, style: false }),
 
   kit: {
     // Static adapter for Tauri — builds to 'build/' directory.

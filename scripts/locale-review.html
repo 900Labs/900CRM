@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>900CRM · Language review</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:1100px;padding:24px;color:#18342f;background:#f2f6f4;font:16px/1.5 system-ui,sans-serif}
+header,article,footer{padding:18px 24px;background:white;border:1px solid #ceded6;border-radius:12px;margin-bottom:12px}
+h1{margin:0;font-size:1.55rem} p{margin:6px 0 15px}
+nav,.pair,footer{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+.pair{align-items:flex-start;gap:22px;overflow-wrap:anywhere}
+.pair p{flex:1 1 270px}label,small{font-size:.88rem;color:#39594e}
+small{display:block;margin-bottom:5px}
+button,input,select,textarea{border-radius:6px;border:1px solid #8da49e;padding:8px;font:inherit;max-width:100%;background:#fff;color:inherit}
+button{color:white;background:#075e50;cursor:pointer}button:disabled{background:#dde7e3;color:#4b615c;cursor:auto}
+textarea{width:100%;display:block;min-height:5em}code{overflow-wrap:anywhere;color:#036454}
+#progress{margin:12px 0;font-weight:600}footer{justify-content:space-between}
+</style>
+<header>
+<h1>900CRM · Language review</h1>
+<p>Check the meaning, tone and local terminology in context. Keep placeholders such as {count} exactly as written. Save your progress before closing. Nothing is sent or saved automatically.</p>
+<nav>
+<label>Language <select id="lang"></select></label>
+<label>Show <select id="scope"><option value="priority">Quotes, protection and transfers</option><option value="all">All strings</option></select></label>
+<label>Find <input type="search" id="search" placeholder="Key or wording"></label>
+</nav>
+<div id="progress" role="status"></div>
+<nav><button id="save">Save review file</button><label>Resume from file <input id="resume" type="file" accept=".json"></label></nav>
+<p id="message" role="alert"></p>
+</header>
+<main></main>
+<footer><button id="prev">Previous</button><span id="range"></span><button id="next">Next</button></footer>
+<script type="application/json" id="data"><!--DICTIONARIES--></script>
+<script>
+'use strict';
+const byId = id => document.getElementById(id);
+const data = JSON.parse(byId('data').textContent);
+const keys = Object.keys(data.en.values);
+const priority = /^(quotes|protection|folderMerge)\.|backup|restore/i;
+const language = byId('lang');
+const reviews = new Map();
+const choices = ['Pending','Approve','Suggest a change','Needs context'];
+const size = 20;
+let start = 0;
+for (const [id, dict] of Object.entries(data)) {
+  language.add(new Option(dict.nativeName + ' (' + id + ')', id));
+  reviews.set(id, new Map());
+}
+function element(parent, tag, content) {
+  const child = document.createElement(tag);
+  if (content !== undefined) child.textContent = content;
+  parent.append(child);
+  return child;
+}
+function progress() {
+  const decisions = [...reviews.get(language.value).values()].filter(v => v.status !== 'Pending').length;
+  byId('progress').textContent = decisions + ' of ' + keys.length + ' strings assessed in ' + data[language.value].name;
+}
+function render() {
+  const lang = language.value;
+  const dict = data[lang];
+  const query = byId('search').value.toLowerCase().trim();
+  const matches = keys.filter(k => (byId('scope').value === 'all' || priority.test(k)) &&
+    [k,data.en.values[k],dict.values[k]].some(text => text.toLowerCase().includes(query)));
+  const main = document.querySelector('main');
+  main.replaceChildren();
+  progress();
+  const notes = reviews.get(lang);
+  for (const key of matches.slice(start, start + size)) {
+    const row = element(main, 'article');
+    const keyLabel = element(row, 'code', key);
+    keyLabel.id = 'review-key-' + keys.indexOf(key);
+    row.setAttribute('aria-labelledby', keyLabel.id);
+    const pair = element(row, 'div');
+    pair.className = 'pair';
+    for (const [id,label] of [['en','English reference'],[lang,dict.nativeName]]) {
+      const col = element(pair, 'p');
+      element(col, 'small', label);
+      const text = element(col, 'span', data[id].values[key]);
+      text.lang = id;
+      text.dir = data[id].direction;
+      text.style.whiteSpace = 'pre-wrap';
+    }
+    const label = element(row,'label','Decision ');
+    const status = element(label,'select');
+    status.setAttribute('aria-label', 'Decision for ' + key);
+    choices.forEach(value => status.add(new Option(value)));
+    status.value = notes.get(key)?.status ?? choices[0];
+    const comment = element(element(row,'label','Suggested wording or comment'),'textarea');
+    comment.setAttribute('aria-label', 'Suggested wording or comment for ' + key);
+    comment.dir = 'auto';
+    comment.value = notes.get(key)?.note ?? '';
+    status.onchange = comment.oninput = () => {
+      if (!status.selectedIndex && !comment.value) notes.delete(key);
+      else notes.set(key, {status:status.value, note:comment.value});
+      progress();
+    };
+  }
+  byId('prev').disabled = start === 0;
+  byId('next').disabled = start + size >= matches.length;
+  byId('range').textContent = matches.length ? (start+1)+'–'+Math.min(start+size,matches.length)+' of '+matches.length : 'No matches';
+}
+function reset() { start = 0; render(); }
+language.onchange = byId('scope').onchange = byId('search').oninput = reset;
+function move(offset) { start += offset; render(); scrollTo(0,0); }
+byId('prev').onclick = () => move(-size);
+byId('next').onclick = () => move(size);
+byId('save').onclick = () => {
+  const lang = language.value;
+  const rows = [...reviews.get(lang)].map(([key,value]) => ({
+    key, english:data.en.values[key], original:data[lang].values[key], ...value
+  }));
+  const file = {lang, source:data[lang].hash, english:data.en.hash, rows};
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(file,null,2)], {type:'application/json'}));
+  link.download = '900CRM-' + lang + '-review.json';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+};
+byId('resume').onchange = async event => {
+  const file = event.target.files[0];
+  if (!file) return;
+  event.target.value = '';
+  try {
+    const {lang,source,english,rows} = JSON.parse(await file.text());
+    if (!reviews.has(lang) || data[lang].hash !== source || data.en.hash !== english || !Array.isArray(rows)) throw Error();
+    const notes = new Map();
+    for (const {key,status,note} of rows) {
+      if (!keys.includes(key) || notes.has(key) || !choices.includes(status) || typeof note !== 'string') throw Error();
+      notes.set(key,{status,note});
+    }
+    if (reviews.get(lang).size && !confirm('Replace the current notes for ' + data[lang].name + '?')) return;
+    reviews.set(lang,notes);
+    language.value = lang;
+    byId('message').textContent = 'Loaded ' + notes.size + ' entries.';
+    reset();
+  } catch { byId('message').textContent = 'Use a review saved with this version of the dictionaries.'; }
+};
+reset();
+</script>
+</html>

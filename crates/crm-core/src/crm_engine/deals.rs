@@ -48,7 +48,7 @@ pub struct DealInput {
     /// Deal title. Required on create.
     pub title: Option<String>,
 
-    /// Monetary value. Must be >= 0.
+    /// Monetary value. Must be finite and >= 0.
     pub value: Option<f64>,
 
     /// ISO 4217 currency code.
@@ -75,7 +75,7 @@ pub struct DealInput {
 /// # Rules
 ///
 /// - `title` must be non-empty.
-/// - `value`, if provided, must be >= 0.
+/// - `value`, if provided, must be finite and >= 0.
 /// - `probability`, if provided, must be in [0, 100].
 ///
 /// # Errors
@@ -87,14 +87,7 @@ pub fn validate_deal_for_create(input: &DealInput) -> CrmResult<()> {
         return Err(CrmError::InvalidInput("Deal title is required".to_string()));
     }
 
-    if let Some(v) = input.value {
-        if v < 0.0 {
-            return Err(CrmError::InvalidInput(format!(
-                "Deal value must be >= 0, got {}",
-                v
-            )));
-        }
-    }
+    validate_deal_value(input.value)?;
 
     if let Some(p) = input.probability {
         if !(0..=100).contains(&p) {
@@ -126,6 +119,17 @@ pub fn validate_deal_for_create(input: &DealInput) -> CrmResult<()> {
         }
     }
 
+    Ok(())
+}
+
+pub(crate) fn validate_deal_value(value: Option<f64>) -> CrmResult<()> {
+    if let Some(value) = value {
+        if !value.is_finite() || value < 0.0 {
+            return Err(CrmError::InvalidInput(format!(
+                "Deal value must be a finite number >= 0, got {value}"
+            )));
+        }
+    }
     Ok(())
 }
 

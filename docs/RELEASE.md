@@ -1,7 +1,7 @@
 # Release Readiness
 
 Date: 2026-06-24
-Last updated: 2026-09-10
+Last updated 2026-12-30
 
 This document records the current release status for 900CRM and the manual
 checks required before publishing a public release. For a phase-by-phase
@@ -10,64 +10,145 @@ current-vs-remaining assessment, see
 
 ## Current Status
 
-900CRM is not published as a packaged public desktop release yet.
-Application manifests currently identify the source tree as `0.9.0`
-(source-evaluable alpha), not a stable `1.0.0`.
+Feature development is frozen for the unsigned Windows and Linux candidate
+at version `0.10.0`, schema 18. Use the [candidate record](ACCEPTANCE.md#unsigned-0100-candidate)
+to identify the build. Retire the December 29 packages. The Linux build used
+zbus 6.9.0 for notifications and credential storage. The new lockfile uses
+6.10.0 for [RUSTSEC-2026-0740](https://github.com/RustSec/advisory-db/blob/main/crates/zbus/RUSTSEC-2026-0740.md).
+The filenames and app version have stayed the same. Verify the SHA-256
+against the current record before installing.
+
+The candidate is for testing only. The signed updater remains off.
+The 900 Labs name in installer metadata does not establish a verified publisher.
+Hold release while investigating [first launch on a disk-limited guest](ACCEPTANCE.md#installed-startup-and-memory)
+and [Ubuntu screen reader output](ACCEPTANCE.md#installed-workflow-checks).
+The desktop also lacks [individual activity deletion](SLICE_8.md#schedule-several-follow-ups).
+Complete the [device and account checks](ACCEPTANCE.md#still-needed) and
+repeat the [dependency review](ACCEPTANCE.md#dependency-review-on-2026-12-30)
+before distribution.
 
 A draft GitHub prerelease `v0.9.0` now holds unsigned Windows and Linux
-packages from workflow run 31685003675. They are not public until a
-maintainer publishes the draft. Those published draft Linux binaries still
-require **glibc 2.39+** (Ubuntu 24.04 / Debian 13). New Linux packages from
-this tree are compiled and linked inside an `ubuntu:22.04` container
-(glibc 2.35, webkit2gtk-4.1) even though the GitHub job stays on a current
-hosted runner. Debian 12 remains a supported runtime, not the link image.
-macOS remains deferred.
+packages from [run 31685003675](https://github.com/900Labs/900CRM/actions/runs/31685003675)
+at `0378b0b5`. Those Linux builds require **glibc 2.39+** (Ubuntu 24.04 /
+Debian 13). Even with glibc 2.39 on Ubuntu 24.04, both old binaries stop
+before the first window at a notification configuration error. The
+[launch correction](https://github.com/900Labs/900CRM/commit/c85c1f0)
+postdates the draft. Do not distribute those files or use them to create
+a test workspace.
 
-Local Linux link check (requires Docker; does not install a .deb):
+The current workflow links new Linux builds in an `ubuntu:22.04`
+container with glibc 2.35 and WebKitGTK 4.1. Verify installation and launch
+on Ubuntu 22.04 and Debian 12 before claiming support for those targets.
+Windows and Linux are the 1.0 targets. macOS distribution is deferred.
+The [signed release procedure](SIGNED_RELEASES.md) covers profile setup, exact
+artifact verification, upgrade tests and manual publication.
+
+### Linux compatibility
+
+The December 14 packages are historical test builds of 0.9.0. Keep them
+separate from any 0.10.0 candidate. They used the default build with the
+manual updater off. That Debian executable required glibc 2.34. See the
+[platform results](ACCEPTANCE.md#evidence-status-on-2026-12-14) for the
+package hashes and remaining device checks.
+
+Earlier local x86-64 candidates with the manual updater enabled reached the
+Dashboard and Settings on Ubuntu 22.04 and Debian 12 under emulation.
+All four tests ran offline and passed the schema 16 database integrity check.
+Both executables required glibc 2.34.
+The tests installed the Debian package with apt and ran the extracted
+AppImage through `AppRun`. The current build also passed direct FUSE
+startup in two virtual machines. Repeat [Debian startup and shutdown](ACCEPTANCE.md#debian-12-observations-to-reproduce)
+on physical hardware before sign-off.
+The earlier GitHub draft still requires glibc 2.39.
+
+On minimal Linux desktops, check the language names in **Settings → Appearance**.
+If Hindi or Bengali appears as boxes, install fonts with Devanagari and Bengali
+coverage. On Debian 12, `fonts-noto-core` restored both labels in the same AppImage.
+
+The manual workflow uses the [Ubuntu builder](../scripts/ci/linux-candidate-build.sh)
+to produce both x86-64 packages. The [runtime check](../scripts/ci/linux-candidate-smoke.sh)
+runs each format in a separate Ubuntu 22.04 and Debian 12 container before
+uploading Linux artifacts. To repeat the checks with Docker, put one of each
+package under `dist/linux-candidates` and run the following from the repository root.
+
+```sh
+set -e
+expected_schema=$(node scripts/ci/schema-version.mjs)
+for image in ubuntu:22.04 debian:12; do
+  for format in deb appimage; do
+    docker run --rm --init --platform linux/amd64 \
+      -v "$PWD/dist/linux-candidates:/artifacts:ro" \
+      -v "$PWD/scripts/ci/linux-candidate-smoke.sh:/smoke.sh:ro" \
+      "$image" bash /smoke.sh "$format" /artifacts "$expected_schema"
+  done
+done
+```
+
+The check records the SHA-256, inspects the packaged executable's glibc
+requirement, and starts the desktop as an unprivileged user under Xvfb.
+The window can appear during migration. The check waits up to 80 seconds
+for a visible window and the schema expected by the candidate. It then checks rendering, database
+integrity, foreign keys and empty contact, deal, activity, history and quote tables.
+Read the expected schema from the same commit that produced the package.
+The smoke job, screenshot fixture and browser shim use [one reader](../scripts/ci/schema-version.mjs)
+for `CURRENT_SCHEMA_VERSION` in [the database migrations](../crates/crm-core/src/storage/db.rs).
+CI pins both runtime images by digest in [the packaging workflow](../.github/workflows/release.yml).
+For visual review, mount an output directory at `/evidence` and set
+`SMOKE_SCREENSHOT` to an absolute PNG path there. Inspect the Day view
+and test the [501-deal board](PIPELINE_LOAD.md) separately.
+
+The Debian check installs the package and verifies shared libraries before
+installing the graphical test tools. The AppImage check installs host GTK
+and WebKitGTK and runs the extracted `AppRun`. Test normal AppImage launch
+through FUSE on a desktop as a separate step. On an emulated host the
+static AppImage runtime can fail with `Exec format error` even when
+the packaged app runs. For extraction on such a host, use a test image with
+`qemu-x86_64-static` on PATH and pass `-e SMOKE_APPIMAGE_QEMU=1` to
+Docker. This option only affects extraction. Keep the default on native x86-64
+runners and record the extraction method in the results.
+
+For just the Rust core tests on Ubuntu 22.04, run this Docker helper.
 
 ```
 bash scripts/ci/linux-ubuntu-22.04-verify.sh
 ```
 
-Current CI is verification-only, and release packaging is intentionally
-separate. Manual release packaging now has an automated Ubuntu preflight gate
+Both CI and release packaging use the [audit action](../.github/actions/audit-dependencies/action.yml).
+It runs `npm audit --omit=dev` for production dependencies, then
+`npm audit --include=dev --audit-level=critical` for the whole npm tree.
+It also runs RustSec checks on the workspace and updater verifier lockfiles.
+Review lower-severity development findings and Rust warnings separately. CI checks
+the Rust 1.89 minimum on Windows, Linux and macOS and also checks stable Rust
+on Ubuntu. The Linux container verifies its Rust installer before running it.
+
+CI verifies source and a debug Debian package. Manual release packaging now has an automated Ubuntu preflight gate
 before any platform packaging starts:
 
-- it runs on `ubuntu-latest`;
+- it runs on `ubuntu-24.04`;
 - it verifies sample release manifest generation, the public-release guardrail
-  scan, frontend linting, type checks, unit tests, production build, and browser
+  scan, frontend linting, language keys and placeholders, type checks, unit tests, production build, and browser
   smoke tests;
 - it verifies Rust formatting, Clippy, workspace checks, and workspace tests;
 - package generation does not start unless that preflight passes;
 - normal CI still does not build or publish release installers.
 
-Manual release packaging now lives in
-[`.github/workflows/release.yml`](../.github/workflows/release.yml). It must be
-started with `workflow_dispatch`, runs the preflight gate, then builds Windows,
-macOS, and Linux Tauri bundles, uploads workflow artifacts, generates
-repo-owned release notes, and generates per-platform SHA-256 checksums, release
-metadata, and an SPDX-shaped dependency inventory. The workflow does not
-publish a GitHub Release unless
-`publish_github_release` is explicitly enabled for a matching `v`-prefixed tag
-ref.
+The [manual workflow](../.github/workflows/release.yml) defaults to unsigned
+candidates. On a matching tag it can sign Windows installers, generate detached
+signatures for Windows and Linux and prepare a verified update feed. A separate
+opt-in creates a new GitHub Release draft for manual review.
 
-Downloaded workflow artifacts can now be checked locally with
-`npm run release:artifacts:verify -- --artifact-root release-download
---release-version <version>`. This verifier is integrity evidence for already
-downloaded workflow outputs only. It does not generate installers, sign,
-notarize, create tags, upload assets, publish a release, or prove end-user
-installability.
+Follow the [platform artifact check](#downloaded-artifact-verification)
+for each packaging run. Signed runs also produce a [separate download](SIGNED_RELEASES.md#verify-the-download)
+with the complete update feed and signatures.
 
 The current repository can be built and tested locally by contributors, but the
 presence of source code, CI checks, or Tauri configuration is not a release
 artifact.
 
-Previous external blocker (resolved): GitHub Actions check runs were
-previously not starting because of account billing/spending-limit state. As
-of 2026-08-07, Actions jobs start and pass normally (the full CI suite ran
-green across Ubuntu, Windows, and macOS on recent pull requests). The
-remaining release blockers are therefore product/distribution items
-(macOS notarization credentials, code signing), not CI availability.
+### macOS maintainer checks for later distribution
+
+These checks are optional for Windows and Linux development. Apple signing and
+notarization apply only when offering a macOS installer.
 
 Local macOS package smoke evidence from 2026-06-27 is recorded in
 [Sprint 096](sprint_096_macos_package_smoke_evidence_2026-06-27.md). That run
@@ -105,70 +186,53 @@ real workflow output, GitHub Release proof, or alpha release completion.
 
 ## Verification Checklist
 
-Before a release candidate is tagged or published, maintainers should complete
-the following checks from a clean checkout. The command-only gates are enforced
-automatically by the manual release packaging workflow preflight before package
-artifacts are built; the platform, data, signing, and release-note checks remain
-manual.
+Run preflight from a clean checkout before tagging. Before publishing, complete
+the target-platform tests on the exact files in the release draft.
 
-- [ ] Confirm GitHub Actions jobs can start and pass. (This was previously
-  blocked by an account billing/spending-limit issue, since resolved as of
-  2026-08-07; the CI suite now runs green across Ubuntu, Windows, and macOS.)
+- [ ] Confirm CI passed on the intended revision.
 - [ ] Confirm the repository contains no local machine paths, private hostnames,
   secrets, tokens, or real customer data in source, docs, scripts, samples, or
   packaged assets.
-- [ ] Run `npm ci`.
-- [ ] Run `npm run release:preflight:local` as a maintainer local source gate
-  when GitHub Actions preflight evidence is unavailable or before dispatching
-  the manual release packaging workflow. This is source/preflight evidence only;
-  it does not prove installer generation, signing, notarization, GitHub Release
-  publication, or end-user installability.
-- [ ] For local macOS package evidence, run
-  `npm run release:macos:dmg:headless` and preserve the printed output path,
-  size, SHA-256, and `hdiutil verify` result. This proves only that a local
-  unsigned, unnotarized headless DMG can be created from the app bundle; it does
-  not replace workflow macOS artifacts, signing, notarization, release metadata,
-  downloaded-artifact verification, Windows/Linux package proof, GitHub Release
-  proof, or end-user release completion.
-- [ ] For a fuller local macOS smoke baseline, run
-  `npm run release:macos:smoke:local` and preserve the printed repo-relative DMG
-  path, size, SHA-256, local artifact verification root, metadata path, and
-  mounted-DMG layout smoke result. This is still macOS-only, local, unsigned,
-  unnotarized maintainer evidence.
+- [ ] Run `npm ci` and `cargo fetch --locked --manifest-path scripts/updater-verify/Cargo.toml` to cache the signing test dependencies.
+- [ ] Stop any existing preview or development server on port 1420 and run
+  `npm run release:preflight:local` before dispatching the packaging workflow.
+  The tests use disposable keys and sample files. Verify the resulting
+  installers separately on each target platform.
 - [ ] Run `npm run release:notes:sample`.
 - [ ] Run `npm run release:manifest:sample`.
 - [ ] Run `npm run release:artifacts:verify:sample` to exercise the downloaded
   artifact verifier with deterministic synthetic artifacts.
-- [ ] After the manual workflow produces real artifacts, download the workflow
-  artifacts and run `npm run release:artifacts:verify -- --artifact-root
-  release-download --release-version <version>`.
+- [ ] Check the [per-platform packages and metadata](#downloaded-artifact-verification)
+  after each workflow run.
 - [ ] Run `npm run check:release-guardrails`.
-- [ ] Run `npm run lint`.
+- [ ] Confirm `npm run lint` reports zero errors and zero warnings.
+- [ ] Run `node scripts/locale-review.mjs` and complete the [language review](LOCALIZATION.md).
 - [ ] Run `npm run check`.
 - [ ] Run `npm run test`.
 - [ ] Run `npm run build`.
 - [ ] Run `npm run test:e2e`.
+- [ ] Run the [compiled Chromium and WebKit checks](ACCEPTANCE.md#repeat-the-source-checks) on port 1421 before testing the installers.
 - [ ] Run `cargo fmt --all -- --check`.
-- [ ] Run `cargo clippy --workspace -- -D warnings`.
-- [ ] Run `cargo check --workspace`.
-- [ ] Run `cargo test --workspace`.
+- [ ] Run `cargo clippy --locked --workspace -- -D warnings`.
+- [ ] Run `cargo check --locked --workspace`.
+- [ ] Run `cargo test --locked --workspace`.
 - [ ] Manually smoke test the desktop app on every target platform that will
   receive an installer.
-- [ ] Refresh the application icon set before publishing. The source SVG is
-  `apps/desktop/src-tauri/icons/app-icon.svg`; regenerate all platform icon
-  assets (PNG, `.icns`, `.ico`, and the Android/iOS sets under
-  `apps/desktop/src-tauri/icons/`) from it using the Tauri icon generator
-  (`npm run tauri -- icon <path-to-source-svg>`) so packaged installers and
-  taskbar/dock/Store icons are consistent and up to date.
-- [ ] Confirm that code signing and notarization are still required and
-  arranged before public distribution. The repository does not perform signing
-  or macOS notarization today (see "Still Not Implemented" below); unsigned and
-  unnotarized packages are release-candidate evidence only and must not be
-  distributed to non-technical end users.
+- [ ] Refresh the application icons before publishing. The sidebar, About panel
+  and favicon use the [same SVG](../apps/desktop/src-tauri/icons/app-icon.svg).
+  From the repository root, regenerate the PNG, ICNS, ICO, Android and iOS assets with
+  `node_modules/.bin/tauri icon apps/desktop/src-tauri/icons/app-icon.svg --output apps/desktop/src-tauri/icons`.
+  If only the ICNS bytes differ, compare the image payloads by type. The generator can reorder them.
+- [ ] Verify the [15 signed assets](SIGNED_RELEASES.md#verify-the-download).
+      Record the Windows publisher and timestamp, Linux signatures, native
+      installations, backup recovery and a successful upgrade on each format.
 - [ ] Manually import the synthetic CSV samples under `samples/` for contacts
   and organizations.
 - [ ] Manually create, edit, search, export, back up, validate, and restore a
   small local dataset.
+- [ ] With synthetic data on Windows and Linux, print a multipage quote and save a PDF. Verify customer details, line counts and totals.
+- [ ] Test app lock with the platform credential store. Restart an encrypted workspace, check failed and successful unlocks, then restore a separately encrypted backup. Verify the original workspace passphrase still works.
+- [ ] Transfer a copy by USB, resolve a conflict and preview the same file again. Verify the second preview adds no duplicates.
 - [ ] Confirm the privacy, import/export, backup/restore, MCP readiness, README,
   and changelog docs still describe only implemented behavior.
 - [ ] Confirm the release notes list known gaps and deferred systems clearly.
@@ -176,8 +240,8 @@ manual.
 
 ### Public Release Guardrail Scan
 
-`npm run check:release-guardrails` runs a deterministic scan over tracked
-repository text files. It catches high-confidence local-machine path leaks,
+`npm run check:release-guardrails` scans tracked and non-ignored new text files.
+It also checks the index when working edits or deletions differ from staged content. It catches high-confidence local-machine path leaks,
 private/internal host URLs, and literal credential patterns before a release or
 PR is accepted. The scan intentionally does not treat ordinary variable names
 such as `token`, placeholder values, empty passwords, or generic `/tmp/...` test
@@ -190,50 +254,30 @@ pattern scan cannot reliably identify.
 
 ## Release Artifacts and Metadata
 
-A public desktop release should include, at minimum:
-
-- Windows installer: `.msi` or `.exe`.
-- macOS disk image: `.dmg` (currently deferred — requires Apple Developer ID
-  signing + notarization, not yet available).
-- Linux package: `.deb`.
-- Linux portable image: `.AppImage`.
-- Checksums for every uploaded artifact.
-- Software bill of materials (SBOM) for release contents.
-- Release notes with known limitations and verification scope.
-- License and third-party notice material where required by dependencies.
-- Platform-specific signing and notarization evidence where applicable.
+The Windows and Linux download includes both Windows installers, the Debian
+package and AppImage, four detached signatures, one update feed and two sets
+of checksums, release metadata and SPDX inventories. Include release notes,
+known limitations and any required licenses. Preserve evidence of signing and
+testing separately. A macOS disk image belongs to a later release.
 
 ## Manual Packaging Workflow
 
-Maintainers can create unsigned release-candidate packages from a clean checkout
-by dispatching the `Manual Release Packaging` workflow with:
+Leave `signed_release` and `publish_github_release` off for unsigned candidates.
+The workflow first verifies `release_version` against the source manifests.
+After preflight, each platform uploads packages and metadata. Linux runs both
+formats on both target distributions. The optional `release_title` overrides
+the generated title.
 
-- `release_version`: the version label recorded in artifact metadata.
-- `release_title`: optional human-readable release title.
-- `release_tag`: required only when attaching artifacts to a GitHub Release.
-- `publish_github_release`: default `false`; set to `true` only from the
-  matching `refs/tags/v...` workflow ref.
-- `release_draft`: default `true` for guarded GitHub Release creation.
-
-The workflow produces two artifact groups for each platform:
-
-- desktop packages built by Tauri under
-  `target/release/bundle`;
-- release notes from `scripts/generate-release-notes.mjs`, written to
-  `release-notes.md` for guarded GitHub Release creation;
-- release metadata from `scripts/generate-release-manifest.mjs`, including
-  `*-SHA256SUMS.txt`, `*-release-metadata.json`, and `*-sbom.spdx.json`.
-
-The packaging matrix depends on the `preflight` job. That job installs the same
-Ubuntu system dependencies used by CI, runs `npm ci`, generates the sample
-release notes and sample release manifest, checks public release guardrails,
-runs the documented frontend and browser smoke gates, and runs the documented
-Rust formatting, lint, check, and test gates. A failing preflight blocks all
-package jobs before any release artifacts are generated.
+For a signed run, follow [Signed releases](SIGNED_RELEASES.md). Select
+`signed_release` and provide the matching `release_tag`. To create a new draft,
+also select `publish_github_release`. The workflow never overwrites existing
+assets or publishes a draft. The older unsigned draft predates these checks.
 
 The release-note and manifest scripts are also locally runnable for validation:
 
 ```bash
+cargo fetch --locked --manifest-path scripts/updater-verify/Cargo.toml
+node --test scripts/release-artifacts.test.mjs scripts/release-updater.test.mjs scripts/release-signed.test.mjs scripts/verify-public-release-guardrails.test.mjs
 npm run release:preflight:local
 npm run release:macos:dmg:headless
 npm run release:macos:smoke:local
@@ -242,19 +286,20 @@ node scripts/generate-release-notes.mjs --help
 npm run release:manifest:sample
 node scripts/generate-release-manifest.mjs --help
 npm run release:artifacts:verify:sample
-npm run release:artifacts:verify -- --artifact-root release-download --release-version 1.0.0
+npm run release:artifacts:verify -- --artifact-root release-download --release-version "$VERSION" --platforms windows,linux
 node scripts/verify-release-artifacts.mjs --help
 ```
 
 `npm run release:preflight:local` is the maintainer-run local equivalent of the
 manual release workflow's source preflight. It runs the sample release notes,
 sample release manifest, deterministic sample downloaded-artifact verification,
-public release guardrail scan, frontend lint, frontend type check, frontend
-tests, frontend build, browser smoke test, Rust formatting, Rust Clippy, Rust
+public release guardrail scan, frontend lint, language keys and placeholders,
+frontend type check, frontend
+tests, frontend build, browser checks with and without the updater, Rust formatting, Rust Clippy, Rust
 workspace check, and Rust workspace test commands in sequence, failing on the
 first failed command with the step label. It intentionally does not install
 Ubuntu system dependencies, install Playwright browsers, run package matrix
-jobs, generate installers, sign, notarize, tag, upload artifacts, or publish a
+jobs, generate installers, sign release packages, notarize, tag, upload artifacts, or publish a
 GitHub Release. If Playwright browsers or platform prerequisites are missing
 locally, the browser smoke step fails and maintainers should record that failure
 honestly rather than treating the local preflight as release proof.
@@ -276,22 +321,59 @@ verifier, and performs a mounted-DMG layout smoke for `900CRM.app` and the
 `Applications` symlink. It should be treated as repeatable local smoke evidence,
 not as release workflow proof or end-user distribution readiness.
 
+### Hosted Windows acceptance
+
+Use the [Windows desktop workflow](../.github/workflows/windows-acceptance.yml)
+with an unsigned [packaging run](../.github/workflows/release.yml) from the
+same branch. For manual dispatch, the acceptance workflow must already be
+on the default branch. Select the candidate branch and enter the numeric
+packaging run ID. Keep signing and publication off for this exercise.
+
+The workflow checks the source revision, hashes, package inventory and
+metadata before launching either installer. Only test harness and documentation
+changes may separate the application commit from the acceptance commit.
+Each installer and scenario gets a clean Windows Server desktop. The runner
+installs the package and uses a digest-pinned portable copy of gsudo to
+run the app and UI driver at medium integrity under the same Windows account.
+Playwright connects to the installed WebView2 instance over loopback.
+Keep the runner image, application version and WebView2 version with the results.
+The [installer test](../scripts/ci/windows-installer.ps1) installs and
+removes the application. It must run on disposable hosted runners.
+
+Use the log and the baseline hash in the upgrade result to distinguish
+the original 0.9.0 installer from a rebuild of the tagged source. A rebuild
+uses a workspace created by the original schema 10 core. This separates
+installer replacement and migration from startup of the older UI. Testing
+the exact historical distribution requires the original installer bytes.
+
+The jobs use synthetic records. Passing jobs save a small JSON result.
+Each print job also saves eight PDFs. Inspect a short and a 100-line quote
+in English light mode and Arabic dark mode with background printing both on
+and off. Check margins on every page, row order, totals, terms and the absence
+of private deal notes. Download those files before the
+seven-day retention period expires. Keep credentials, databases and full
+installer transcripts out of public artifacts. Follow the
+[device checklist](ACCEPTANCE.md#still-needed) for Windows 10, hardware
+and operating system dialogs that hosted automation cannot confirm.
+
 ### Downloaded Artifact Verification
 
-After a successful manual release packaging workflow run, maintainers should
-download all workflow artifacts into a single `release-download/` directory and
-run:
+Extract the two platform package archives and two metadata archives into
+separate folders under an empty `release-download/`. Set `VERSION` to the
+release version without its leading `v`, such as `VERSION=0.10.0`.
+Keep the combined signed artifact in its own directory. It repeats these
+filenames and requires the [signed download check](SIGNED_RELEASES.md#verify-the-download).
 
 ```bash
-npm run release:artifacts:verify -- --artifact-root release-download --release-version <version>
+npm run release:artifacts:verify -- --artifact-root release-download --release-version "$VERSION" --platforms windows,linux
 ```
 
-The verifier expects metadata for `windows`, `macos`, and `linux` by default.
-**Note:** the manual packaging workflow currently builds only `windows` and
-`linux`; macOS (`.dmg`) is deferred until Apple Developer ID signing +
-notarization credentials are available (see "Still Not Implemented" below).
-When verifying a Windows+Linux-only run, pass `--platforms windows,linux` so
-the verifier does not expect macOS metadata that was intentionally not produced.
+New checksum files use bare asset names, so `sha256sum -c` works from a folder
+with the corresponding downloaded files. Duplicate filenames are rejected.
+The standalone verifier also reads older nested checksum paths. The publication
+workflow requires the new flat format.
+
+The platform flag excludes macOS metadata, which the verifier expects by default.
 It checks that each platform has release metadata, SHA-256 checksums, and an
 SPDX 2.3 SBOM; that metadata uses schema version 1 and the requested release
 version; that metadata artifacts have `fileName`, `relativePath`, `kind`,
@@ -321,22 +403,12 @@ incomplete until packaged installer and release evidence exists, and Phase 7 is
 complete only for the accepted local stdio MCP scope while future network MCP
 server work remains deferred.
 
-## Still Not Implemented
+## Distribution status
 
-The following release systems remain intentionally not implemented in the
-current repository state:
-
-- artifact signing;
-- macOS notarization;
-- automatic publishing by default;
-- release attachment automation without an explicit `publish_github_release`
-  dispatch input and matching `refs/tags/v...` guard;
-- upgrade/update channel;
-- release telemetry or crash reporting.
-
-These gaps are release-engineering work for a future sprint. They are not app
-runtime behavior, schema behavior, MCP behavior, AI behavior, or sync-server
-behavior.
+The release scripts have local tests with disposable keys and synthetic files.
+Production signatures, public installer delivery and an upgrade from an earlier
+signed release still need verification. macOS notarization, automatic updates,
+release telemetry and crash reporting remain outside this workflow.
 
 ## Sample Data
 

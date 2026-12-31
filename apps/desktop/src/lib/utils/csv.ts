@@ -29,6 +29,27 @@ export interface ParseCSVResult {
 /** Column mapping: source header → target field name, or null to skip. */
 export type ColumnMapping = Record<string, string | null>;
 
+const ESCAPE_COLUMN = '__900crm_csv_formula_escaped_v1';
+
+function formulaLike(value: string): boolean {
+  return /^(?:[\p{White_Space}\uFEFF\u200B])*[=+\-@＝＋－＠\t\r\n]/u.test(value);
+}
+
+function restoreEscapedCells(cells: string[], metadata: string): boolean {
+  if (!metadata) return true;
+
+  const indexes = new Set<number>();
+  for (const index of metadata.split(':')) {
+    const column = Number(index);
+    if (!/^\d+$/.test(index) || column >= cells.length || indexes.has(column)) return false;
+    const value = cells[column];
+    if (!value.startsWith("'") || !formulaLike(value.slice(1))) return false;
+    indexes.add(column);
+  }
+  for (const column of indexes) cells[column] = cells[column].slice(1);
+  return true;
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Parser
 // ─────────────────────────────────────────────────────────────────────────────
@@ -52,16 +73,24 @@ export function parseCSV(text: string): ParseCSVResult {
     return { headers: [], rows: [], count: 0, warnings: ['Empty input'] };
   }
 
-  // Normalize line endings
-  const normalized = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-
-  const allRows = splitCSVRows(normalized);
+  const allRows = splitCSVRows(text.replace(/^\uFEFF/, ''));
 
   if (allRows.length === 0) {
     return { headers: [], rows: [], count: 0, warnings: ['No rows found'] };
   }
 
   const headers = parseCSVRow(allRows[0]);
+  const lastHeader = headers.at(-1);
+  const protectedExport = lastHeader === ESCAPE_COLUMN || lastHeader?.startsWith(`${ESCAPE_COLUMN}:`);
+  if (protectedExport) {
+    headers.pop();
+    if (!restoreEscapedCells(headers, lastHeader?.slice(ESCAPE_COLUMN.length + 1) ?? '')) {
+      return { headers: [], rows: [], count: 0, warnings: ['Invalid 900CRM CSV formula escape metadata'] };
+    }
+  } else {
+    // The core trims ordinary CSV headers before matching wizard source keys.
+    for (let i = 0; i < headers.length; i++) headers[i] = headers[i].trim();
+  }
 
   if (headers.length === 0) {
     return { headers: [], rows: [], count: 0, warnings: ['No headers found'] };
@@ -70,10 +99,16 @@ export function parseCSV(text: string): ParseCSVResult {
   const rows: CSVRow[] = [];
 
   for (let i = 1; i < allRows.length; i++) {
-    const raw = allRows[i].trim();
-    if (!raw) continue;
+    const raw = allRows[i];
+    if (!raw.trim()) continue;
 
     const cells = parseCSVRow(raw);
+    if (protectedExport) {
+      const metadata = cells.pop() ?? '';
+      if (cells.length !== headers.length || !restoreEscapedCells(cells, metadata)) {
+        warnings.push(`Row ${i + 1}: invalid 900CRM CSV formula escape metadata`);
+      }
+    }
 
     if (cells.length !== headers.length) {
       warnings.push(`Row ${i + 1}: expected ${headers.length} columns, got ${cells.length}`);
@@ -81,7 +116,8 @@ export function parseCSV(text: string): ParseCSVResult {
 
     const row: CSVRow = {};
     for (let j = 0; j < headers.length; j++) {
-      row[headers[j]] = cells[j] ?? '';
+      const value = cells[j] ?? '';
+      row[headers[j]] = protectedExport ? value : value.trim();
     }
 
     rows.push(row);
@@ -103,16 +139,17 @@ function splitCSVRows(text: string): string[] {
 
     if (ch === '"') {
       if (inQuotes && text[i + 1] === '"') {
-        // Escaped quote ""
-        current += '"';
+        // The row parser handles escape sequences after the row is split.
+        current += '""';
         i++;
       } else {
         inQuotes = !inQuotes;
         current += ch;
       }
-    } else if (ch === '\n' && !inQuotes) {
+    } else if ((ch === '\n' || ch === '\r') && !inQuotes) {
       rows.push(current);
       current = '';
+      if (ch === '\r' && text[i + 1] === '\n') i++;
     } else {
       current += ch;
     }
@@ -174,20 +211,32 @@ function parseCSVRow(row: string): string[] {
  * @returns        CSV string including header row
  */
 export function buildCSV(rows: Record<string, unknown>[], columns: string[]): string {
-  const escape = (value: unknown): string => {
-    const str = value == null ? '' : String(value);
-    if (str.includes(',') || str.includes('"') || str.includes('\n')) {
-      return `"${str.replace(/"/g, '""')}"`;
-    }
-    return str;
+  const asCells = (values: unknown[]) => {
+    const indexes: number[] = [];
+    const cells = values.map((value, index) => {
+      const text = value == null ? '' : String(value);
+      const numeric = typeof value === 'number' && Number.isFinite(value);
+      if (!numeric && formulaLike(text)) indexes.push(index);
+      return escapeSpreadsheetCsvCell(text, numeric);
+    });
+    return { cells, indexes };
   };
+  const header = asCells(columns);
+  const data = rows.map((row) => asCells(columns.map((column) => row[column])));
+  if (header.indexes.length || data.some(({ indexes }) => indexes.length)) {
+    const metadata = header.indexes.length ? `${ESCAPE_COLUMN}:${header.indexes.join(':')}` : ESCAPE_COLUMN;
+    header.cells.push(metadata);
+    for (const { cells, indexes } of data) cells.push(indexes.join(':'));
+  }
+  return [header, ...data].map(({ cells }) => cells.join(',')).join('\n');
+}
 
-  const headerRow = columns.map(escape).join(',');
-  const dataRows = rows.map((row) =>
-    columns.map((col) => escape(row[col])).join(',')
-  );
-
-  return [headerRow, ...dataRows].join('\n');
+/** Escape a spreadsheet cell before applying ordinary CSV string quoting. */
+export function escapeSpreadsheetCsvCell(value: string, numeric = false): string {
+  const safeNumeric = numeric && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value)
+    && Number.isFinite(Number(value));
+  const text = !safeNumeric && formulaLike(value) ? `'${value}` : value;
+  return /[",\n\r]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

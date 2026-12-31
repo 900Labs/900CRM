@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t } from '$lib/i18n';
+  import { keyboardOverlayFocus } from '$lib/utils/keyboardOverlayFocus';
 
   let {
     open = false,
@@ -17,7 +18,7 @@
   ]);
 
   function handleKeyDown(event: KeyboardEvent) {
-    if (event.key === 'Escape') {
+    if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing) {
       event.preventDefault();
       onclose?.();
     }
@@ -37,13 +38,15 @@
       aria-modal="true"
       aria-labelledby="shortcut-sheet-title"
       data-testid="shortcut-sheet"
+      tabindex="-1"
+      use:keyboardOverlayFocus
     >
       <h2 id="shortcut-sheet-title" class="sheet-title">{t('shortcuts.title')}</h2>
       <table class="sheet-table">
         <tbody>
           {#each rows as row (row.keys)}
             <tr>
-              <th scope="row"><kbd>{row.keys}</kbd></th>
+              <th scope="row"><kbd dir="ltr">{row.keys}</kbd></th>
               <td>{row.label}</td>
             </tr>
           {/each}
@@ -65,11 +68,13 @@
     align-items: center;
     justify-content: center;
     padding: var(--space-6);
-    background: color-mix(in srgb, var(--text-primary) 28%, transparent);
+    background: var(--surface-overlay);
   }
 
   .sheet {
     width: min(420px, 100%);
+    max-height: calc(100vh - 2 * var(--space-6));
+    overflow-y: auto;
     background: var(--surface-app);
     border: var(--border-width) solid var(--border-default);
     border-radius: var(--radius-lg);

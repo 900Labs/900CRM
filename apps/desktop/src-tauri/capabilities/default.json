@@ -7,13 +7,8 @@
   "windows": ["main"],
   "permissions": [
     "core:default",
-    "dialog:allow-open",
-    "dialog:allow-save",
+    "dialog:allow-confirm",
     "shell:allow-open",
-    "notification:default",
-    {
-      "identifier": "fs:scope",
-      "allow": ["$APPDATA/**", "$DOCUMENT/**", "$DESKTOP/**", "$DOWNLOAD/**"]
-    }
+    "notification:default"
   ]
 }

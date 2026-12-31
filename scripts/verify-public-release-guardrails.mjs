@@ -1,23 +1,19 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
-import { readFileSync, statSync } from 'node:fs';
+import { lstatSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const trackedFiles = execFileSync('git', ['ls-files', '-z'], {
-  cwd: repoRoot,
-  encoding: 'utf8'
-})
-  .split('\0')
-  .filter(Boolean)
-  .sort();
+const git = (...args) => execFileSync('git', args, { cwd: repoRoot, maxBuffer: 32 * 1024 * 1024 });
+const paths = (...args) => git(...args, '-z').toString('utf8').split('\0').filter(Boolean);
+const files = paths('ls-files', '--cached', '--others', '--exclude-standard').sort();
+const unstaged = new Set(paths('diff', '--name-only', '--no-ext-diff'));
 
 // The verifier contains the literal patterns it searches for, so it skips itself.
 const skippedPathPrefixes = [
   '.git/',
   '.svelte-kit/',
-  'scripts/verify-public-release-guardrails.mjs',
   'dist/',
   'node_modules/',
   'target/',
@@ -55,25 +51,30 @@ const skippedBinaryExtensions = new Set([
 const findings = [];
 let scannedFiles = 0;
 
-for (const relativePath of trackedFiles) {
+for (const relativePath of files) {
+  if (/^(?:wiki\/|AGENTS\.md$|docs\/REPO_AUDIT_.*\.md$)/i.test(relativePath)) {
+    findings.push({ file: relativePath, line: 1, category: 'private-file',
+      message: 'Keep local project notes excluded from Git', preview: '[contents omitted]' });
+    continue;
+  }
   if (shouldSkipPath(relativePath)) {
     continue;
   }
 
   const absolutePath = path.join(repoRoot, relativePath);
-  const stats = statSync(absolutePath);
-  if (!stats.isFile()) {
-    continue;
+  // An unstaged edit or deletion may hide different content in the index.
+  if (unstaged.has(relativePath)) {
+    inspect(relativePath + ' (index)', git('show', ':' + relativePath));
   }
-
-  const content = readFileSync(absolutePath);
-  if (isBinaryContent(content)) {
-    continue;
+  if (lstatSync(absolutePath, { throwIfNoEntry: false })?.isFile()) {
+    inspect(relativePath, readFileSync(absolutePath));
   }
+}
 
-  const text = content.toString('utf8');
+function inspect(relativePath, content) {
+  if (isBinaryContent(content)) return;
   scannedFiles += 1;
-  scanText(relativePath, text);
+  scanText(relativePath, content.toString('utf8'));
 }
 
 if (findings.length > 0) {
@@ -85,9 +86,10 @@ if (findings.length > 0) {
   process.exit(1);
 }
 
-console.log(`Public release guardrail scan passed: scanned ${scannedFiles} tracked text file(s).`);
+console.log(`Public release guardrail scan passed: scanned ${scannedFiles} text file version(s), including non-ignored new files.`);
 
 function shouldSkipPath(relativePath) {
+  if (relativePath === 'scripts/verify-public-release-guardrails.mjs') return true;
   if (skippedPathPrefixes.some((prefix) => relativePath.startsWith(prefix))) {
     return true;
   }

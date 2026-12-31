@@ -4,7 +4,7 @@
    *
    * Features:
    *   - Editable fields: firstName, lastName, email, phone, organization,
-   *     website, address, type
+   *     address, type
    *   - Inline notes editor via NoteEditor
    *   - Tag management via TagPicker
    *   - Linked deals list (from dealStore)
@@ -23,8 +23,7 @@
   import { composeEmail } from '$lib/api/email';
   import { getContact } from '$lib/api/contacts';
   import type { Contact, UpdateContactPayload } from '$lib/api/contacts';
-  import type { Deal } from '$lib/api/deals';
-  import { listActivities, type Activity } from '$lib/api/activities';
+  import { listAllActivities, type Activity } from '$lib/api/activities';
   import {
     filterActivitiesByRelationship,
     loadActivityLinkIndex,
@@ -43,7 +42,8 @@
   } from '$lib/api/customFields';
   import { formatFullName, formatDate, formatRelativeTime, formatCurrency, formatInitials } from '$lib/utils/formatters';
   import { navigateHash } from '$lib/utils/hashRouter';
-  import { validateEmail, validateUrl } from '$lib/utils/validators';
+  import { validateEmail } from '$lib/utils/validators';
+  import { isOpenDeal, openPipelineByCurrency } from '$lib/utils/organizationWorkspace';
   import NoteEditor from '$lib/components/NoteEditor.svelte';
   import EntityNotesPanel from '$lib/components/EntityNotesPanel.svelte';
   import EntityLinksPanel from '$lib/components/EntityLinksPanel.svelte';
@@ -80,8 +80,9 @@
   let phone = $state('');
   let organization = $state('');
   let selectedOrgId = $state('');
-  let website = $state('');
   let address = $state('');
+  let city = $state('');
+  let country = $state('');
   let contactType = $state<'person' | 'org'>('person');
   let notes = $state('');
   let owner = $state('');
@@ -89,12 +90,13 @@
 
   let isDirty = $state(false);
   let emailError = $state<string | null>(null);
-  let websiteError = $state<string | null>(null);
 
   // Linked data
   let dealsLoading = $state(false);
   let activitiesLoading = $state(false);
+  let activityContextError = $state<string | null>(null);
   let contactActivities = $state<Activity[]>([]);
+  let lastLoggedActivityId = $state<string | null>(null);
   let contactActivityLinkIndex = $state<ActivityLinkIndex>({});
   let contactActivityLookups = $state<ActivityRelationshipLookups>({
     contacts: [],
@@ -106,7 +108,7 @@
   let customFieldValues = $state<Record<string, string>>({});
   let originalCustomFieldValues = $state<Record<string, string>>({});
   let loadedContactId = '';
-  let lastActivityRefreshVersion = -1;
+  let activityLoadRequest = 0;
 
   // ── Derived ─────────────────────────────────────────────────────────────────
 
@@ -138,16 +140,9 @@
 
   const openDealCount = $derived(openDeals.length);
 
-  const openPipelineValueByCurrency = $derived.by(() => {
-    const buckets = new Map<string, number>();
-    for (const deal of openDeals) {
-      const currency = deal.currency || settingsStore.currency || 'USD';
-      buckets.set(currency, (buckets.get(currency) ?? 0) + deal.value);
-    }
-    return [...buckets.entries()]
-      .sort(([left], [right]) => left.localeCompare(right))
-      .map(([currency, value]) => ({ currency, value }));
-  });
+  const openPipelineValueByCurrency = $derived(
+    openPipelineByCurrency(linkedDeals, settingsStore.currency || 'USD')
+  );
 
   const openPipelineValue = $derived.by(() => {
     if (openPipelineValueByCurrency.length === 0) {
@@ -185,6 +180,9 @@
   );
 
   const customerHealth = $derived.by(() => {
+    if (activityContextError) {
+      return { tone: 'neutral', label: t('deals.guidance.unavailable'), detail: activityContextError };
+    }
     if (dealsLoading || activitiesLoading) {
       return {
         tone: 'neutral',
@@ -229,6 +227,7 @@
     deriveRecordNextStep({
       recordKind: 'contact',
       isLoading: dealsLoading || activitiesLoading,
+      unavailable: Boolean(activityContextError),
       isLead: contact?.type === 'person' && contact.lifecycle === 'lead',
       openDealCount,
       overdueActivities,
@@ -248,15 +247,8 @@
   });
 
   $effect(() => {
-    const version = activityStore.relationshipRefreshVersion;
-    if (!contactId || !contact || lastActivityRefreshVersion === version) {
-      return;
-    }
-
-    lastActivityRefreshVersion = version;
-    if (version > 0) {
-      void loadContactTimeline(contactId);
-    }
+    void activityStore.relationshipRefreshVersion;
+    if (contactId) void loadContactTimeline(contactId);
   });
 
   async function loadContact() {
@@ -286,17 +278,14 @@
       contact = c;
       populateForm(c);
 
-      // Load linked deals and activities in parallel
       dealsLoading = true;
       await Promise.all([
         dealStore.loadDeals({ contactId }),
-        loadContactTimeline(contactId),
         loadCustomFields(contactId),
         organizationStore.organizations.length === 0
           ? organizationStore.loadOrganizations()
           : Promise.resolve(),
       ]);
-      lastActivityRefreshVersion = activityStore.relationshipRefreshVersion;
     } catch (err) {
       loadError = t('errors.loadFailed');
       console.error('[ContactDetail] Load error:', err);
@@ -307,15 +296,22 @@
   }
 
   async function loadContactTimeline(id: string) {
+    const request = ++activityLoadRequest;
+    const isCurrent = () => request === activityLoadRequest && id === contactId;
     activitiesLoading = true;
+    activityContextError = null;
     try {
-      const activities = await listActivities({
+      const activities = await listAllActivities({
         sortBy: 'dueDate',
         sortDir: 'asc',
+        relatedEntity: { type: 'contact', id },
         pageSize: 500,
       });
-      const linkIndex = await loadActivityLinkIndex(activities.map((activity) => activity.id));
-      const lookups = await loadActivityRelationshipLookups();
+      const [linkIndex, lookups] = await Promise.all([
+        loadActivityLinkIndex(activities.map((activity) => activity.id)),
+        loadActivityRelationshipLookups(),
+      ]);
+      if (!isCurrent()) return;
       const matchedActivities = filterActivitiesByRelationship(activities, linkIndex, {
         contactId: id,
       });
@@ -324,12 +320,14 @@
       contactActivityLookups = lookups;
       contactActivities = sortActivitiesForDetailTimeline(matchedActivities);
     } catch (err) {
+      if (!isCurrent()) return;
       console.error('[ContactDetail] Failed to load activity timeline:', err);
+      activityContextError = t('errors.loadNamed', { name: t('entities.activity') });
       contactActivityLinkIndex = {};
       contactActivityLookups = { contacts: [], organizations: [], deals: [] };
       contactActivities = [];
     } finally {
-      activitiesLoading = false;
+      if (isCurrent()) activitiesLoading = false;
     }
   }
 
@@ -340,8 +338,9 @@
     phone        = c.phone ?? '';
     organization = c.organization ?? '';
     selectedOrgId = c.organizationId ?? '';
-    website      = c.website ?? '';
     address      = c.address ?? '';
+    city         = c.city ?? '';
+    country      = c.country ?? '';
     contactType  = c.type;
     notes        = c.notes ?? '';
     owner        = c.owner ?? '';
@@ -407,10 +406,6 @@
     customFieldValues = { ...originalCustomFieldValues };
   }
 
-  function isOpenDeal(deal: Deal): boolean {
-    return deal.stage !== 'closedWon' && deal.stage !== 'closedLost';
-  }
-
   function activitySortTime(activity: Activity): number {
     const dueTime = Date.parse(activity.dueDate ?? '');
     if (Number.isFinite(dueTime)) {
@@ -472,16 +467,11 @@
   }
 
   function validateForm(): boolean {
-    emailError   = null;
-    websiteError = null;
+    emailError = null;
 
     if (email) {
       const r = validateEmail(email);
       if (!r.valid) { emailError = r.error ?? t('common.invalidEmail'); return false; }
-    }
-    if (website) {
-      const r = validateUrl(website);
-      if (!r.valid) { websiteError = r.error ?? t('common.invalidUrl'); return false; }
     }
     return true;
   }
@@ -494,12 +484,13 @@
     try {
       const payload: UpdateContactPayload = {
         firstName: firstName.trim() || undefined,
-        lastName:  lastName.trim()  || undefined,
+        lastName:  lastName.trim(),
         email:     email.trim()     || null,
         phone:     phone.trim()     || null,
         organization: organization.trim() || null,
-        website:   website.trim()   || null,
         address:   address.trim()   || null,
+        city:      city.trim()      || null,
+        country:   country.trim()   || null,
         type:      contactType,
         notes:     notes            || null,
         owner:     owner.trim()     || null,
@@ -656,7 +647,7 @@
     <div class="page-header">
       <div class="header-left">
         <button class="btn-back" onclick={handleBack} type="button" aria-label={t('common.back')}>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <svg class="direction-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
             <path d="M19 12H5M12 5l-7 7 7 7"/>
           </svg>
           {t('common.back')}
@@ -777,7 +768,7 @@
         <div class="workspace-metric" role="listitem">
           <span class="workspace-metric-label">{t('contacts.workspace.nextFollowUp')}</span>
           <strong>{nextActivity?.subject ?? t('contacts.workspace.noneScheduled')}</strong>
-          <small>{formatActivityDue(nextActivity)}</small>
+          {#if nextActivity}<small>{formatActivityDue(nextActivity)}</small>{/if}
         </div>
         <div class="workspace-metric" role="listitem">
           <span class="workspace-metric-label">{t('contacts.workspace.recentActivity')}</span>
@@ -850,6 +841,7 @@
                   class="input"
                   class:input-error={!!emailError}
                   type="email"
+                  dir="ltr"
                   bind:value={email}
                   oninput={() => { markDirty(); emailError = null; }}
                   autocomplete="email"
@@ -866,6 +858,7 @@
                   id="phone"
                   class="input"
                   type="tel"
+                  dir="ltr"
                   bind:value={phone}
                   oninput={markDirty}
                   autocomplete="tel"
@@ -889,24 +882,6 @@
                 </select>
               </div>
 
-              <!-- Website -->
-              <div class="field-group">
-                <label class="field-label" for="website">{t('contacts.website')}</label>
-                <input
-                  id="website"
-                  class="input"
-                  class:input-error={!!websiteError}
-                  type="url"
-                  bind:value={website}
-                  oninput={() => { markDirty(); websiteError = null; }}
-                  placeholder="https://"
-                  autocomplete="url"
-                />
-                {#if websiteError}
-                  <p class="field-error">{websiteError}</p>
-                {/if}
-              </div>
-
               <!-- Address -->
               <div class="field-group field-group--full">
                 <label class="field-label" for="address">{t('contacts.address')}</label>
@@ -918,6 +893,28 @@
                   rows="2"
                   autocomplete="street-address"
                 ></textarea>
+              </div>
+
+              <div class="field-group">
+                <label class="field-label" for="contact-city">{t('organizations.city')}</label>
+                <input
+                  id="contact-city"
+                  class="input"
+                  bind:value={city}
+                  oninput={markDirty}
+                  autocomplete="address-level2"
+                />
+              </div>
+
+              <div class="field-group">
+                <label class="field-label" for="contact-country">{t('organizations.country')}</label>
+                <input
+                  id="contact-country"
+                  class="input"
+                  bind:value={country}
+                  oninput={markDirty}
+                  autocomplete="country-name"
+                />
               </div>
 
               <!-- Owner -->
@@ -1111,18 +1108,22 @@
             </button>
           </div>
           <div class="card-body">
-            <LogJustHappened
-              contactId={contactId}
-              onlogged={() => void loadContactTimeline(contactId)}
-            />
-            <ActivityFeed
-              activities={contactActivities}
-              loading={activitiesLoading}
-              maxItems={10}
-              relationshipsByActivityId={contactActivityRelationships}
-              showRelationshipBreadcrumbs={true}
-              onNavigateEntity={handleActivityEntityNavigate}
-            />
+            <LogJustHappened {contactId} onlogged={(activity) => { lastLoggedActivityId = activity.id; }} />
+            {#if activityContextError}
+              <p role="alert">{activityContextError}</p>
+            {:else}
+              <ActivityFeed
+                activities={contactActivities}
+                loading={activitiesLoading}
+                maxItems={10}
+                pageable
+                paginationKey={contactId}
+                revealActivityId={lastLoggedActivityId}
+                relationshipsByActivityId={contactActivityRelationships}
+                showRelationshipBreadcrumbs={true}
+                onNavigateEntity={handleActivityEntityNavigate}
+              />
+            {/if}
           </div>
         </section>
       </div>
@@ -1231,18 +1232,6 @@
     border: var(--border-width) solid var(--border-default);
   }
 
-  .lifecycle-lead {
-    color: #20808D;
-    background: #E8F4F7;
-    border-color: #B7DEE4;
-  }
-
-  .lifecycle-customer {
-    color: #2D8659;
-    background: #E8F5EC;
-    border-color: #B7DCC6;
-  }
-
   /* ── Avatar ──────────────────────────────────────────────────────────────── */
 
   .avatar {
@@ -1261,15 +1250,6 @@
     height: 56px;
     font-size: var(--text-lg);
   }
-
-  .avatar-color-0 { background-color: #E8F4F7; color: #20808D; }
-  .avatar-color-1 { background-color: #FEF3E2; color: #A84B2F; }
-  .avatar-color-2 { background-color: #E8F5EC; color: #2D8659; }
-  .avatar-color-3 { background-color: #F3E8FF; color: #7C3AED; }
-  .avatar-color-4 { background-color: #FFF0F0; color: #C0392B; }
-  .avatar-color-5 { background-color: #EEF2FF; color: #3B5BDB; }
-  .avatar-color-6 { background-color: #FFF8E1; color: #D4A017; }
-  .avatar-color-7 { background-color: #F0FFF4; color: #2D8659; }
 
   /* ── Detail grid ─────────────────────────────────────────────────────────── */
 
@@ -1386,24 +1366,6 @@
   .health-neutral {
     color: var(--text-secondary);
     background-color: var(--surface-raised);
-  }
-
-  .health-success {
-    color: #2D8659;
-    background-color: #E8F5EC;
-    border-color: #BFE4CC;
-  }
-
-  .health-warning {
-    color: #A84B2F;
-    background-color: #FEF3E2;
-    border-color: #F4D1A1;
-  }
-
-  .health-danger {
-    color: #C0392B;
-    background-color: #FFF0F0;
-    border-color: #F0B8B2;
   }
 
   @media (max-width: 900px) {
@@ -1535,7 +1497,7 @@
     padding: var(--space-3) var(--space-4);
     border: 0;
     background: transparent;
-    text-align: left;
+    text-align: start;
     cursor: pointer;
     color: inherit;
   }
@@ -1562,21 +1524,6 @@
     color: var(--text-accent);
     flex-shrink: 0;
   }
-
-  /* Stage badges */
-  .stage-badge {
-    font-size: var(--text-xs);
-    font-weight: var(--weight-medium);
-    border-radius: 9999px;
-    padding: 2px var(--space-2);
-  }
-
-  .stage-lead         { background: #E8F4F7; color: #20808D; }
-  .stage-qualified    { background: #E8F5EC; color: #2D8659; }
-  .stage-proposal     { background: #FFF8E1; color: #D4A017; }
-  .stage-negotiation  { background: #FEF3E2; color: #A84B2F; }
-  .stage-closedWon    { background: #E8F5EC; color: #2D8659; }
-  .stage-closedLost   { background: #FFF0F0; color: #C0392B; }
 
   /* ── Loading states ──────────────────────────────────────────────────────── */
 

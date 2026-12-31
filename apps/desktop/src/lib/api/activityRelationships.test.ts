@@ -15,9 +15,9 @@ import type { Organization } from '$lib/api/organizations';
 import { activityStore } from '$lib/stores/activities';
 import {
   ACTIVITY_RELATIONSHIP_CONTACT_PAGE_SIZE,
-  addSelectedActivityLinks,
   filterActivitiesByRelationship,
   deriveActivityRelationshipLabels,
+  groupActivitiesByDeal,
   loadActivityRelationshipContacts,
   relationshipLabelsByActivityId,
   sortActivitiesForDetailTimeline,
@@ -35,8 +35,9 @@ function contact(overrides: Partial<Contact>): Contact {
     lifecycle: 'customer',
     tags: [],
     notes: null,
-    website: null,
     address: null,
+    city: null,
+    country: null,
     createdAt: '2026-06-24T08:00:00Z',
     updatedAt: '2026-06-24T08:00:00Z',
     deletedAt: null,
@@ -97,6 +98,24 @@ function link(overrides: Partial<ActivityLink>): ActivityLink {
   };
 }
 
+it('indexes both deal link forms once and skips deleted and unrelated links', () => {
+  const first = activity({ id: 'first', dealId: ' deal-1 ' });
+  const second = activity({ id: 'second' });
+  const third = activity({ id: 'third', dealId: 'deal-500' });
+  const groups = groupActivitiesByDeal([first, second, third], {
+    first: [
+      link({ entityType: 'deal', entityId: 'deal-1' }),
+      link({ entityType: 'deal', entityId: 'deal-500' }),
+      link({ entityType: 'deal', entityId: 'deleted', deletedAt: '2026-07-14' }),
+    ],
+    second: [link({ entityType: 'contact', entityId: 'unrelated' })],
+  });
+  expect([...groups]).toEqual([
+    ['deal-1', [first]],
+    ['deal-500', [first, third]],
+  ]);
+});
+
 const organization: Organization = {
   id: 'org-1',
   name: 'Nairobi Health',
@@ -132,16 +151,6 @@ const deal: Deal = {
   tags: [],
   createdAt: '2026-06-24T08:00:00Z',
   updatedAt: '2026-06-24T08:00:00Z',
-};
-
-const backendActivityLink = {
-  id: 'activity-link-1',
-  activity_id: 'activity-1',
-  entity_type: 'organization' as const,
-  entity_id: 'org-1',
-  created_at: '2026-06-24T08:30:00Z',
-  deleted_at: null,
-  device_id: 'device-1',
 };
 
 describe('activity relationship labels', () => {
@@ -337,6 +346,23 @@ describe('activity relationship labels', () => {
     ).toEqual(['scheduled-earlier', 'scheduled-later', 'undated-newer', 'undated-older']);
   });
 
+  it('sorts a date-only activity at the start of its local day', () => {
+    vi.stubEnv('TZ', 'Europe/Stockholm');
+    try {
+      expect(sortActivitiesForDetailTimeline([
+        activity({ id: 'midnight-visit', dueDate: '2026-07-07T22:30:00Z' }),
+        activity({ id: 'date-only-task', dueDate: '2026-07-08' }),
+        activity({ id: 'previous-day-call', dueDate: '2026-07-07T21:30:00Z' }),
+      ]).map(({ id }) => id)).toEqual([
+        'previous-day-call',
+        'date-only-task',
+        'midnight-visit',
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('builds relationship labels keyed by activity id for feeds', () => {
     const linkedActivity = activity({ id: 'activity-linked' });
 
@@ -415,31 +441,6 @@ describe('activity relationship labels', () => {
     });
   });
 
-  it('adds selected activity links through the existing activity relationship wrappers', async () => {
-    invokeMock.mockResolvedValue(backendActivityLink);
-
-    await addSelectedActivityLinks(' activity-1 ', {
-      contactId: ' contact-1 ',
-      organizationId: ' org-1 ',
-      dealId: ' deal-1 ',
-    });
-
-    expect(invokeMock).toHaveBeenCalledWith('add_activity_link', {
-      activity_id: 'activity-1',
-      entity_type: 'contact',
-      entity_id: 'contact-1',
-    });
-    expect(invokeMock).toHaveBeenCalledWith('add_activity_link', {
-      activity_id: 'activity-1',
-      entity_type: 'organization',
-      entity_id: 'org-1',
-    });
-    expect(invokeMock).toHaveBeenCalledWith('add_activity_link', {
-      activity_id: 'activity-1',
-      entity_type: 'deal',
-      entity_id: 'deal-1',
-    });
-  });
 });
 
 describe('activity relationship refresh signal', () => {

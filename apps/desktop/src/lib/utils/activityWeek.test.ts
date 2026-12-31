@@ -34,7 +34,13 @@ describe('activity week', () => {
     const week = buildActivityWeek([
       activity({ id: 'mon', dueDate: '2026-08-10', subject: 'Monday call' }),
       activity({ id: 'wed', dueDate: '2026-08-12', subject: 'Wednesday task' }),
-      activity({ id: 'done', dueDate: '2026-08-12', status: 'completed', subject: 'Done' }),
+      activity({
+        id: 'done',
+        dueDate: '2026-08-12',
+        status: 'completed',
+        subject: 'Done',
+        updatedAt: '2026-08-12T08:00:00Z',
+      }),
       activity({ id: 'later', dueDate: '2026-08-20', subject: 'Next week' }),
       activity({ id: 'open', dueDate: null, subject: 'No date' }),
       activity({ id: 'done-undated', dueDate: null, status: 'completed', subject: 'Old' }),
@@ -48,6 +54,19 @@ describe('activity week', () => {
     expect(week.days[2]?.activities.map((item) => item.id)).toEqual(['done', 'wed']);
     expect(week.unscheduled.map((item) => item.id)).toEqual(['open']);
     expect(week.days.flatMap((day) => day.activities.map((item) => item.id))).not.toContain('later');
+  });
+
+  it('keeps date-only and timed activities on their local day across a week boundary', () => {
+    const week = buildActivityWeek([
+      activity({ id: 'visit', type: 'visit', dueDate: new Date('2026-08-10T15:00:00').toISOString() }),
+      activity({ id: 'day-only', type: 'task', dueDate: '2026-08-10' }),
+      activity({ id: 'sunday', type: 'whatsapp', dueDate: new Date('2026-08-09T23:59:00').toISOString() }),
+      activity({ id: 'midnight', type: 'sms', dueDate: new Date('2026-08-10T00:00:00').toISOString() }),
+    ], startOfWeek(NOW), NOW);
+
+    expect(week.days[0]?.activities.map((item) => item.id)).toEqual(['day-only', 'midnight', 'visit']);
+    expect(week.days.flatMap((day) => day.activities).map((item) => item.id)).not.toContain('sunday');
+    expect(week.unscheduled).toEqual([]);
   });
 
   it('shifts by whole weeks', () => {

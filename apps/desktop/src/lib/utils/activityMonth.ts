@@ -1,5 +1,6 @@
 import type { Activity } from '$lib/api/activities';
-import { localDayKey, parseLocalDueDay, sortActivitiesForWorkbench } from './activityWorkbench';
+import { localDayKey, parseActivityDue } from './activityDue';
+import { sortActivitiesForWorkbench } from './activityWorkbench';
 import { startOfWeek } from './activityWeek';
 
 export interface ActivityMonthDay {
@@ -56,16 +57,15 @@ export function buildActivityMonth(
   const unscheduled: Activity[] = [];
 
   for (const activity of activities) {
-    const dueTime = parseLocalDueDay(activity.dueDate);
-    if (dueTime === null) {
+    const due = parseActivityDue(activity.dueDate);
+    if (!due) {
       if (activity.status !== 'completed') {
         unscheduled.push(activity);
       }
       continue;
     }
 
-    const dueKey = localDayKey(new Date(dueTime));
-    const day = byDate.get(dueKey);
+    const day = byDate.get(due.dateKey);
     if (day) {
       day.activities.push(activity);
     }

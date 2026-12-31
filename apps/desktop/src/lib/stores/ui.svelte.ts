@@ -7,6 +7,8 @@
  * @module stores/ui
  */
 
+import { SvelteSet } from 'svelte/reactivity';
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Types
 // ─────────────────────────────────────────────────────────────────────────────
@@ -78,7 +80,7 @@ class UIStore {
   // ── Loading flags ──────────────────────────────────────────────────────────
 
   /** Named loading flags. Multiple operations can be in-flight at once. */
-  loadingFlags = $state<Set<string>>(new Set());
+  readonly loadingFlags = new SvelteSet<string>();
 
   /** True when ANY loading flag is set. */
   isLoading = $derived(this.loadingFlags.size > 0);
@@ -141,9 +143,7 @@ class UIStore {
    * @param flag  Unique loading identifier
    */
   setLoading(flag: string): void {
-    const next = new Set(this.loadingFlags);
-    next.add(flag);
-    this.loadingFlags = next;
+    this.loadingFlags.add(flag);
   }
 
   /**
@@ -152,9 +152,7 @@ class UIStore {
    * @param flag  Loading identifier to clear
    */
   clearLoading(flag: string): void {
-    const next = new Set(this.loadingFlags);
-    next.delete(flag);
-    this.loadingFlags = next;
+    this.loadingFlags.delete(flag);
   }
 
   // ── Toast methods ──────────────────────────────────────────────────────────

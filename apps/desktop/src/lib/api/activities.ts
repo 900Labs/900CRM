@@ -4,6 +4,10 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { activityDueTimestamp, isActivityOverdue } from '$lib/utils/activityDue';
+import type { Contact } from './contacts';
+import type { Deal } from './deals';
+import { collectPages } from './listPages';
+import type { Organization } from './organizations';
 
 export const ACTIVITY_TYPES = [
   'task',
@@ -17,6 +21,8 @@ export const ACTIVITY_TYPES = [
 
 export type ActivityType = (typeof ACTIVITY_TYPES)[number];
 export const DEFAULT_LIST_ACTIVITIES_PAGE_SIZE = 200;
+const MAX_LIST_ACTIVITIES_PAGE_SIZE = 500;
+const RELATIONSHIP_BATCH_SIZE = 200;
 export type ActivityStatus = 'pending' | 'completed' | 'overdue';
 export type ActivityLinkEntityType = 'contact' | 'organization' | 'deal';
 
@@ -39,9 +45,23 @@ export interface Activity {
 export type CreateActivityPayload = Omit<
   Activity,
   'id' | 'status' | 'completedAt' | 'contactName' | 'dealName' | 'createdAt' | 'updatedAt'
->;
+> & { organizationId?: string | null };
 
-export type UpdateActivityPayload = Partial<CreateActivityPayload>;
+export type RecurrenceFrequency = 'daily' | 'weekly' | 'monthly';
+export type CreateActivitySeriesPayload = CreateActivityPayload & {
+  dueDate: string;
+  frequency: RecurrenceFrequency;
+  count: number;
+};
+
+export type UpdateActivityPayload = Partial<Omit<CreateActivityPayload, 'organizationId'>>;
+
+export interface QuickLogActivityInput {
+  type: ActivityType;
+  contactId?: string | null;
+  dealId?: string | null;
+  organizationId?: string | null;
+}
 
 export interface ActivityLink {
   id: string;
@@ -58,6 +78,7 @@ export interface ListActivitiesParams {
   status?: ActivityStatus;
   contactId?: string;
   dealId?: string;
+  relatedEntity?: { type: ActivityLinkEntityType; id: string };
   sortBy?: 'dueDate' | 'createdAt' | 'subject';
   sortDir?: 'asc' | 'desc';
   page?: number;
@@ -75,6 +96,24 @@ interface BackendActivity {
   deal_id: string | null;
   created_at: string;
   updated_at: string;
+}
+
+/** Storage fields needed by Day's local-clock schedule and page ordering. */
+export type ActivityDayScheduleRow = Pick<
+  BackendActivity,
+  'id' | 'due_date' | 'completed' | 'created_at' | 'updated_at'
+>;
+
+export interface ActivityRelationshipRecords {
+  contacts: Pick<Contact, 'id' | 'firstName' | 'lastName' | 'email'>[];
+  organizations: Pick<Organization, 'id' | 'name'>[];
+  deals: Pick<Deal, 'id' | 'name'>[];
+}
+
+interface BackendActivityDayLabels {
+  contacts: Array<{ id: string; first_name: string; last_name: string; email: string }>;
+  organizations: ActivityRelationshipRecords['organizations'];
+  deals: ActivityRelationshipRecords['deals'];
 }
 
 interface BackendActivityLink {
@@ -195,7 +234,10 @@ function sortActivities(items: Activity[], params: ListActivitiesParams): Activi
   return sorted;
 }
 
-export async function createActivity(data: CreateActivityPayload): Promise<Activity> {
+export async function createActivity(
+  data: CreateActivityPayload,
+  { completed }: { completed?: boolean } = {},
+): Promise<Activity> {
   const activity = await invoke<BackendActivity>('create_activity', {
     activity_type: data.type,
     title: data.subject,
@@ -203,9 +245,26 @@ export async function createActivity(data: CreateActivityPayload): Promise<Activ
     due_date: data.dueDate,
     contact_id: data.contactId,
     deal_id: data.dealId,
+    ...(data.organizationId !== undefined && { organization_id: data.organizationId }),
+    ...(completed !== undefined && { completed }),
   });
 
   return mapActivity(activity);
+}
+
+export async function createActivitySeries(data: CreateActivitySeriesPayload): Promise<Activity[]> {
+  const activities = await invoke<BackendActivity[]>('create_activity_series', {
+    activity_type: data.type,
+    title: data.subject,
+    description: data.notes ?? '',
+    due_date: data.dueDate,
+    contact_id: data.contactId,
+    deal_id: data.dealId,
+    ...(data.organizationId !== undefined && { organization_id: data.organizationId }),
+    frequency: data.frequency,
+    count: data.count,
+  });
+  return activities.map(mapActivity);
 }
 
 export async function getActivity(id: string): Promise<Activity> {
@@ -213,16 +272,31 @@ export async function getActivity(id: string): Promise<Activity> {
   return mapActivity(activity);
 }
 
-export async function listActivities(params: ListActivitiesParams = {}): Promise<Activity[]> {
-  const pageSize = params.pageSize ?? DEFAULT_LIST_ACTIVITIES_PAGE_SIZE;
-  const page = params.page ?? 1;
-  const invokeArgs: Record<string, unknown> = {
-    limit: pageSize,
-    offset: Math.max(0, (page - 1) * pageSize),
+export function listActivityDaySchedule(): Promise<ActivityDayScheduleRow[]> {
+  return invoke<ActivityDayScheduleRow[]>('list_activity_day_schedule');
+}
+
+export async function getActivityDayRows(activityIds: string[]): Promise<Activity[]> {
+  if (!activityIds.length) return [];
+  const rows = await invoke<BackendActivity[]>('get_activity_day_rows', { activity_ids: activityIds });
+  return rows.map(mapActivity);
+}
+
+export async function getActivityDayLabels(activityIds: string[]): Promise<ActivityRelationshipRecords> {
+  if (!activityIds.length) return { contacts: [], organizations: [], deals: [] };
+  const { contacts, organizations, deals } = await invoke<BackendActivityDayLabels>(
+    'get_activity_day_labels', { activity_ids: activityIds },
+  );
+  return {
+    contacts: contacts.map(({ id, first_name, last_name, email }) => ({
+      id, firstName: first_name, lastName: last_name, email: normalizeNullable(email),
+    })),
+    organizations,
+    deals,
   };
+}
 
-  const activities = await invoke<BackendActivity[]>('list_activities', invokeArgs);
-
+function prepareActivities(activities: BackendActivity[], params: ListActivitiesParams): Activity[] {
   let mapped = activities.map(mapActivity);
 
   if (params.type) {
@@ -246,16 +320,41 @@ export async function listActivities(params: ListActivitiesParams = {}): Promise
   return mapped;
 }
 
+function loadActivityPage(offset: number, limit: number, relatedEntity?: ListActivitiesParams['relatedEntity']): Promise<BackendActivity[]> {
+  return invoke<BackendActivity[]>('list_activities', {
+    limit,
+    offset,
+    ...(relatedEntity && { related_entity_type: relatedEntity.type, related_entity_id: relatedEntity.id }),
+  });
+}
+
+export async function listActivities(params: ListActivitiesParams = {}): Promise<Activity[]> {
+  const limit = params.pageSize ?? DEFAULT_LIST_ACTIVITIES_PAGE_SIZE;
+  const offset = Math.max(0, ((params.page ?? 1) - 1) * limit);
+  return prepareActivities(await loadActivityPage(offset, limit, params.relatedEntity), params);
+}
+
+export async function listAllActivities(
+  params: Omit<ListActivitiesParams, 'page'> = {},
+  signal?: AbortSignal,
+): Promise<Activity[]> {
+  const pageSize = Math.max(1, Math.min(MAX_LIST_ACTIVITIES_PAGE_SIZE, params.pageSize ?? DEFAULT_LIST_ACTIVITIES_PAGE_SIZE));
+  const rows = await collectPages(pageSize, (offset, limit) => loadActivityPage(offset, limit, params.relatedEntity), signal);
+  return prepareActivities(rows, params);
+}
+
 export async function listActivitiesForDeals(dealIds: string[]): Promise<Activity[]> {
   const uniqueIds = Array.from(new Set(dealIds.map((id) => id.trim()).filter(Boolean)));
-  if (uniqueIds.length === 0) {
-    return [];
+  const activities = new Map<string, Activity>();
+  for (let start = 0; start < uniqueIds.length; start += RELATIONSHIP_BATCH_SIZE) {
+    const deal_ids = uniqueIds.slice(start, start + RELATIONSHIP_BATCH_SIZE);
+    const rows = await collectPages(DEFAULT_LIST_ACTIVITIES_PAGE_SIZE, (offset, limit) =>
+      invoke<BackendActivity[]>('list_activities_for_deals', { deal_ids, limit, offset }));
+    for (const row of rows) {
+      activities.set(row.id, mapActivity(row));
+    }
   }
-
-  const activities = await invoke<BackendActivity[]>('list_activities_for_deals', {
-    deal_ids: uniqueIds,
-  });
-  return activities.map(mapActivity);
+  return sortActivities([...activities.values()], { sortBy: 'dueDate', sortDir: 'asc' });
 }
 
 export async function listUpcoming(): Promise<Activity[]> {
@@ -264,6 +363,14 @@ export async function listUpcoming(): Promise<Activity[]> {
   });
 
   return activities.map(mapActivity);
+}
+
+export async function listReminderActivities(after: Date, before: Date): Promise<Activity[]> {
+  const afterIso = after.toISOString();
+  const beforeIso = before.toISOString();
+  const rows = await collectPages(DEFAULT_LIST_ACTIVITIES_PAGE_SIZE, (offset, limit) =>
+    invoke<BackendActivity[]>('list_reminder_activities', { after: afterIso, before: beforeIso, limit, offset }));
+  return rows.map(mapActivity);
 }
 
 export async function markComplete(id: string): Promise<Activity> {
@@ -281,7 +388,7 @@ export async function updateActivity(id: string, data: UpdateActivityPayload): P
     id,
     activity_type: data.type,
     title: data.subject,
-    description: data.notes,
+    description: data.notes === null ? '' : data.notes,
   };
 
   if (hasOwn(data, 'dueDate')) {
@@ -305,21 +412,16 @@ export async function deleteActivity(id: string): Promise<void> {
   await invoke<void>('delete_activity', { id });
 }
 
-export async function logJustHappened(input: {
-  type: ActivityType;
-  subject: string;
-  contactId?: string | null;
-  dealId?: string | null;
-}): Promise<Activity> {
-  const created = await createActivity({
+export async function logJustHappened(input: QuickLogActivityInput & { subject: string }): Promise<Activity> {
+  return createActivity({
     type: input.type,
     subject: input.subject,
     notes: null,
     dueDate: new Date().toISOString(),
     contactId: input.contactId ?? null,
     dealId: input.dealId ?? null,
-  });
-  return markComplete(created.id);
+    organizationId: input.organizationId,
+  }, { completed: true });
 }
 
 export async function listActivityLinks(activityId: string): Promise<ActivityLink[]> {
@@ -333,14 +435,16 @@ export async function listActivityLinksForActivities(
   activityIds: string[],
 ): Promise<ActivityLink[]> {
   const uniqueIds = Array.from(new Set(activityIds.map((id) => id.trim()).filter(Boolean)));
-  if (uniqueIds.length === 0) {
-    return [];
+  const links: ActivityLink[] = [];
+  for (let start = 0; start < uniqueIds.length; start += RELATIONSHIP_BATCH_SIZE) {
+    const activity_ids = uniqueIds.slice(start, start + RELATIONSHIP_BATCH_SIZE);
+    const rows = await collectPages(DEFAULT_LIST_ACTIVITIES_PAGE_SIZE, (offset, limit) =>
+      invoke<BackendActivityLink[]>('list_activity_links_for_activities', { activity_ids, limit, offset }));
+    for (const row of rows) {
+      links.push(mapActivityLink(row));
+    }
   }
-
-  const links = await invoke<BackendActivityLink[]>('list_activity_links_for_activities', {
-    activity_ids: uniqueIds,
-  });
-  return links.map(mapActivityLink);
+  return links;
 }
 
 export async function addActivityLink(

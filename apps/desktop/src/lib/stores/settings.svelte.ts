@@ -55,9 +55,6 @@ class SettingsStore {
   /** SMTP username for optional outbound email integration. */
   smtpUsername = $state<string>('');
 
-  /** SMTP password for optional outbound email integration. */
-  smtpPassword = $state<string>('');
-
   /** Default sender address for optional outbound email integration. */
   smtpFrom = $state<string>('');
 
@@ -70,19 +67,18 @@ class SettingsStore {
   /** IMAP username for optional inbound email integration. */
   imapUsername = $state<string>('');
 
-  /** IMAP password for optional inbound email integration. */
-  imapPassword = $state<string>('');
-
   /** Whether settings have been loaded from the backend. */
   loaded = $state<boolean>(false);
+  /** Full loads replace form drafts. Individual auto-saves should leave them alone. */
+  loadRevision = $state(0);
 
   // ── Actions ─────────────────────────────────────────────────────────────────
 
   /**
    * Load all settings from the backend and apply them to the UI.
-   * Call once on app startup.
+   * Startup can use defaults. A workspace replacement must report refresh errors.
    */
-  async loadSettings(): Promise<void> {
+  async loadSettings({ requireFresh = false } = {}): Promise<void> {
     try {
       const data: AppSettings = await getSettings();
       this.language   = data.language;
@@ -97,22 +93,18 @@ class SettingsStore {
       this.smtpHost = data.smtpHost;
       this.smtpPort = data.smtpPort;
       this.smtpUsername = data.smtpUsername;
-      this.smtpPassword = '';
       this.smtpFrom = data.smtpFrom;
       this.imapHost = data.imapHost;
       this.imapPort = data.imapPort;
       this.imapUsername = data.imapUsername;
-      this.imapPassword = '';
       this.loaded     = true;
-
-      if (data.smtpPassword || data.imapPassword) {
-        void this.clearStoredEmailPasswords();
-      }
+      this.loadRevision += 1;
 
       // Apply immediately
       this._applyTheme(data.theme);
       chooseLocale(data.language);
     } catch (err) {
+      if (requireFresh) throw err;
       console.error('[settings] Failed to load settings:', err);
       // Apply defaults
       this._applyTheme(this.theme);
@@ -134,15 +126,10 @@ class SettingsStore {
     const old = this[key as keyof SettingsStore];
 
     try {
-      const nextValue =
-        key === 'smtpPassword' || key === 'imapPassword'
-          ? ('' as AppSettings[K])
-          : value;
-
       // Optimistic update
-      (this as Record<string, unknown>)[key] = nextValue;
+      (this as Record<string, unknown>)[key] = value;
 
-      await updateSetting(key, nextValue);
+      await updateSetting(key, value);
 
       // Apply side effects
       if (key === 'theme') {
@@ -166,19 +153,6 @@ class SettingsStore {
   _applyTheme(theme: 'light' | 'dark' | 'system'): void {
     if (typeof document === 'undefined') return;
     document.documentElement.setAttribute('data-theme', theme);
-  }
-
-  /**
-   * Mail send/receive is not implemented. Wipe leftover plaintext passwords
-   * so a previous settings form cannot keep mailbox secrets in SQLite.
-   */
-  private async clearStoredEmailPasswords(): Promise<void> {
-    try {
-      await updateSetting('smtpPassword', '');
-      await updateSetting('imapPassword', '');
-    } catch (err) {
-      console.error('[settings] Failed to clear leftover email passwords:', err);
-    }
   }
 }
 

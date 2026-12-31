@@ -1,9 +1,9 @@
-import { expect, loadHashRoute, test } from './tauri-shim';
+import { expect, loadAppRoot, loadHashRoute, test } from './tauri-shim';
 
 test('renders the browser app shell and dashboard route', async ({ page, assertNoConsoleErrors }) => {
-  await page.goto('/');
+  await loadAppRoot(page, '/#/');
 
-  await expect(page.getByText('900CRM')).toBeVisible();
+  await expect(page.getByText('900CRM', { exact: true })).toBeVisible();
   const navigation = page.getByRole('navigation', { name: 'Main navigation' });
   await expect(navigation).toBeVisible();
   await expect(navigation.getByText('Workspace')).toBeVisible();
@@ -39,7 +39,8 @@ test('renders key hash routes without native Tauri dialogs', async ({ page, asse
 
   await loadHashRoute(page, '/activities');
   await expect(page.getByRole('heading', { name: 'Activities' })).toBeVisible();
-  await expect(page.getByRole('tab', { name: 'List' })).toBeVisible();
+  await expect(page.getByRole('tab', { name: 'Day' })).toHaveAttribute('aria-selected', 'true');
+  await page.getByRole('tab', { name: 'List' }).click();
   await expect(page.getByRole('tab', { name: 'Week' })).toBeVisible();
   await expect(page.getByRole('tab', { name: 'Month' })).toBeVisible();
   await expect(page.getByText('No activities yet')).toBeVisible();
@@ -76,7 +77,7 @@ test('renders key hash routes without native Tauri dialogs', async ({ page, asse
 
   await page.getByRole('tab', { name: 'Integrations' }).click();
   await expect(page.getByText('Not available yet')).toBeVisible();
-  await expect(page.getByText('Multi-device sync is not implemented')).toBeVisible();
+  await expect(page.getByText('Automatic multi-device sync is not available.')).toBeVisible();
   await expect(page.getByText('Backup & Restore')).toHaveCount(0);
 
   await loadHashRoute(page, '/settings/data');
@@ -90,9 +91,11 @@ test('renders key hash routes without native Tauri dialogs', async ({ page, asse
 test('renders review routes without console errors', async ({ page, assertNoConsoleErrors }) => {
   await loadHashRoute(page, '/audit-log');
   await expect(page.getByRole('heading', { name: 'Audit Log' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'No audit entries yet' })).toBeVisible();
 
   await loadHashRoute(page, '/pending-actions');
-  await expect(page.getByRole('heading', { name: 'Pending Actions' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Pending Actions', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'No pending actions', exact: true })).toBeVisible();
 
   await assertNoConsoleErrors();
 });
@@ -101,7 +104,7 @@ test('opens Settings Data from the dashboard first-run import and backup prompts
   page,
   assertNoConsoleErrors,
 }) => {
-  await page.goto('/');
+  await loadAppRoot(page, '/#/');
   await expect(page.getByTestId('first-run-data')).toBeVisible();
 
   await page.getByRole('button', { name: 'Make a backup' }).click();
@@ -120,7 +123,7 @@ test('opens Settings Data from the dashboard first-run import and backup prompts
 });
 
 test('switches primary workspace routes from the sidebar', async ({ page, assertNoConsoleErrors }) => {
-  await page.goto('/');
+  await loadAppRoot(page, '/#/');
 
   const navigation = page.getByRole('navigation', { name: 'Main navigation' });
   await navigation.getByRole('link', { name: 'Leads' }).click();
@@ -138,5 +141,34 @@ test('switches primary workspace routes from the sidebar', async ({ page, assert
   await navigation.getByRole('link', { name: 'Settings' }).click();
   await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();
 
+  await assertNoConsoleErrors();
+});
+
+test('a late Reports download cannot replace a newer route', async ({ page, assertNoConsoleErrors }) => {
+  await loadAppRoot(page, '/#/contacts');
+  const heading = page.getByRole('heading', { name: 'Contacts', exact: true });
+  await expect(heading).toBeVisible();
+  const navigation = page.getByRole('navigation', { name: 'Main navigation' });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  await page.route('**/*', async (route) => {
+    if (route.request().resourceType() === 'script') await gate;
+    await route.continue();
+  });
+  const download = page.waitForRequest((request) => request.resourceType() === 'script');
+  try {
+    await navigation.getByRole('link', { name: 'Reports' }).click();
+    await download;
+    await navigation.getByRole('link', { name: 'Contacts' }).click();
+    await expect(heading).toBeVisible();
+  } finally {
+    release();
+  }
+  await page.waitForLoadState('networkidle');
+  await expect(heading).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole('heading', { name: 'Reports', exact: true })).toBeVisible();
+  await page.goForward();
+  await expect(heading).toBeVisible();
   await assertNoConsoleErrors();
 });

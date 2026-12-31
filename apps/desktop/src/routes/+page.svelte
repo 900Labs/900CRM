@@ -4,18 +4,15 @@
    */
 
   import { browser } from '$app/environment';
+  import { t } from '$lib/i18n';
   import Dashboard from './Dashboard.svelte';
   import Contacts from './Contacts.svelte';
   import Organizations from './Organizations.svelte';
   import Pipeline from './Pipeline.svelte';
   import DealDetail from './DealDetail.svelte';
   import Activities from './Activities.svelte';
-  import Reports from './Reports.svelte';
-  import Settings from './Settings.svelte';
   import ContactDetail from './ContactDetail.svelte';
   import OrganizationDetail from './OrganizationDetail.svelte';
-  import AuditLog from './AuditLog.svelte';
-  import PendingActions from './PendingActions.svelte';
   import { currentHashPath, installHashRouteSync } from '$lib/utils/hashRouter';
 
   interface ParsedRoute {
@@ -112,6 +109,18 @@
   let dealId = $state<string | null>(initialRoute.dealId);
   let routeSyncInitialized = false;
 
+  // Keep the most frequently opened workspaces available immediately. These
+  // less frequent routes load only when selected, and the browser caches them.
+  const lazyComponent = $derived.by(() => {
+    switch (route) {
+      case '/reports': return import('./Reports.svelte').then((module) => module.default);
+      case '/settings': return import('./Settings.svelte').then((module) => module.default);
+      case '/audit-log': return import('./AuditLog.svelte').then((module) => module.default);
+      case '/pending-actions': return import('./PendingActions.svelte').then((module) => module.default);
+      default: return null;
+    }
+  });
+
   function parseRoute(path: string) {
     const parsed = parseRoutePath(path);
     route = parsed.route;
@@ -143,9 +152,13 @@
 </script>
 
 {#if route === '/contacts/:id' && contactId}
-  <ContactDetail {contactId} />
+  {#key contactId}
+    <ContactDetail {contactId} />
+  {/key}
 {:else if route === '/organizations/:id' && organizationId}
-  <OrganizationDetail {organizationId} />
+  {#key organizationId}
+    <OrganizationDetail {organizationId} />
+  {/key}
 {:else if route === '/leads'}
   <Contacts mode="leads" />
 {:else if route === '/contacts'}
@@ -153,19 +166,24 @@
 {:else if route === '/organizations'}
   <Organizations />
 {:else if route === '/deals/:id' && dealId}
-  <DealDetail {dealId} />
+  {#key dealId}
+    <DealDetail {dealId} />
+  {/key}
 {:else if route === '/pipeline' || route === '/pipeline/:id'}
   <Pipeline {dealId} />
 {:else if route === '/activities'}
   <Activities />
-{:else if route === '/reports'}
-  <Reports />
-{:else if route === '/settings'}
-  <Settings />
-{:else if route === '/audit-log'}
-  <AuditLog />
-{:else if route === '/pending-actions'}
-  <PendingActions />
+{:else if lazyComponent}
+  {#await lazyComponent}
+    <div class="page-content" role="status">{t('common.loading')}</div>
+  {:then Component}
+    <Component />
+  {:catch}
+    <div class="page-content" role="alert">
+      <p>{t('errors.loadFailed')}</p>
+      <button type="button" class="btn btn-secondary" onclick={() => window.location.reload()}>{t('common.retry')}</button>
+    </div>
+  {/await}
 {:else}
   <Dashboard />
 {/if}

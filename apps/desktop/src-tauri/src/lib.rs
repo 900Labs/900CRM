@@ -4,13 +4,12 @@
 //! Business logic, SQLite storage, audit, and MCP-readiness foundations live in
 //! the Tauri-independent `crm-core` crate.
 
-use std::sync::atomic::AtomicBool;
-use std::sync::Mutex;
+use std::sync::{Arc, OnceLock};
 
-use crm_core::CrmCore;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 pub mod commands;
+mod keychain;
 pub mod state;
 
 pub use state::AppState;
@@ -35,32 +34,33 @@ pub fn run() {
         }
     );
 
-    tauri::Builder::default()
-        .plugin(tauri_plugin_fs::init())
+    // Managed state must not retain an AppHandle to its own manager.
+    let lock_events = Arc::new(OnceLock::<tauri::AppHandle>::new());
+    let lock_events_for_state = Arc::downgrade(&lock_events);
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        .setup(|app| {
+        .setup(move |app| {
             let app_data_dir = app
                 .path()
                 .app_data_dir()
                 .expect("Failed to resolve app data directory");
-            let core = CrmCore::open(&app_data_dir).expect("Failed to initialize 900CRM core");
-
             log::info!("App data directory: {}", app_data_dir.display());
-            log::info!("Device id: {}", core.device_id());
-            log::info!(
-                "CrmCore initialized with {} default pipeline stages",
-                core.default_stage_count()
-            );
-
-            app.manage(AppState {
-                core: Mutex::new(Some(core)),
-                data_dir: app_data_dir,
-                needs_reopen: AtomicBool::new(false),
-            });
+            let state = AppState::new(app_data_dir)
+                .map_err(std::io::Error::other)?
+                .with_lock_notifier(move || {
+                    if let Some(owner) = lock_events_for_state.upgrade() {
+                        if let Some(handle) = owner.get() {
+                            if handle.emit("workspace-locked", ()).is_err() {
+                                log::warn!("900CRM could not send the workspace lock notification");
+                            }
+                        }
+                    }
+                });
+            app.manage(state);
 
             Ok(())
         })
@@ -68,11 +68,13 @@ pub fn run() {
             commands::contact_commands::create_contact,
             commands::contact_commands::get_contact,
             commands::contact_commands::list_contacts,
+            commands::contact_commands::list_contact_insights,
             commands::contact_commands::update_contact,
             commands::contact_commands::delete_contact,
             commands::contact_commands::restore_contact,
             commands::contact_commands::search_contacts,
             commands::contact_commands::list_contact_duplicate_candidates,
+            commands::contact_commands::list_contact_duplicate_page,
             commands::contact_commands::merge_contacts,
             commands::contact_commands::set_contact_lifecycle,
             commands::organization_commands::create_organization,
@@ -115,12 +117,17 @@ pub fn run() {
             commands::deal_commands::list_deal_contacts,
             commands::deal_commands::get_pipeline_summary,
             commands::activity_commands::create_activity,
+            commands::activity_commands::create_activity_series,
             commands::activity_commands::get_activity,
             commands::activity_commands::list_activities,
+            commands::activity_commands::list_activity_day_schedule,
+            commands::activity_commands::get_activity_day_rows,
+            commands::activity_commands::get_activity_day_labels,
             commands::activity_commands::list_activities_for_contact,
             commands::activity_commands::list_activities_for_deal,
             commands::activity_commands::list_activities_for_deals,
             commands::activity_commands::list_upcoming_activities,
+            commands::activity_commands::list_reminder_activities,
             commands::activity_commands::mark_activity_complete,
             commands::activity_commands::mark_activity_incomplete,
             commands::activity_commands::update_activity,
@@ -154,8 +161,16 @@ pub fn run() {
             commands::backup_commands::create_local_backup,
             commands::backup_commands::validate_local_backup,
             commands::backup_commands::restore_local_backup_to_app_data,
+            commands::protection::get_protection_status,
+            commands::protection::unlock_workspace,
+            commands::protection::enable_workspace_encryption,
+            commands::protection::enable_app_lock,
+            commands::protection::disable_app_lock,
+            commands::protection::lock_workspace,
             commands::import_export::read_import_text,
-            commands::import_export::validate_open_path,
+            commands::path_guard::pick_local_file,
+            commands::path_guard::pick_local_bookmark,
+            commands::path_guard::open_local_bookmark,
             commands::import_export::write_export_text,
             commands::import_export::rollback_completed_import,
             commands::import_export::import_contacts_csv,
@@ -254,13 +269,37 @@ pub fn run() {
             commands::import_export::preflight_organizations_json_import_with_mapping,
             commands::import_export::export_organizations_csv,
             commands::import_export::export_organizations_json,
+            commands::folder_merge::folder_merge_export,
+            commands::folder_merge::folder_merge_list,
+            commands::folder_merge::folder_merge_preview,
+            commands::folder_merge::folder_merge_apply,
+            commands::quotes::get_deal_quote,
+            commands::quotes::save_deal_quote,
+            commands::seller_rules::get_seller_rules,
+            commands::seller_rules::save_seller_rules,
+            commands::seller_rules::list_seller_rule_drafts,
+            commands::seller_rules::confirm_seller_rule_draft,
             commands::settings_commands::get_settings,
             commands::settings_commands::get_setting,
             commands::settings_commands::update_setting,
             commands::email_commands::test_email_server_connection,
+            commands::email_commands::preview_imap_inbox,
+            commands::email_commands::send_smtp_message,
+            commands::caldav::list_caldav_publish_candidates,
+            commands::caldav::publish_activity_to_caldav,
+            commands::pocket::get_pocket_snapshot,
+            commands::pocket::preview_pocket_logs,
+            commands::pocket::import_pocket_logs,
+            commands::pocket_files::save_pocket_page,
+            commands::pocket_files::save_pocket_snapshot,
+            commands::pocket_files::read_pocket_logs,
             commands::sync_commands::get_sync_status,
             commands::sync_commands::trigger_sync,
         ])
-        .run(tauri::generate_context!())
-        .expect("Error while running 900CRM application");
+        .build(tauri::generate_context!())
+        .expect("Error while building 900CRM application");
+    lock_events
+        .set(app.handle().clone())
+        .expect("Lock event handle set more than once");
+    app.run(|_, _| {});
 }

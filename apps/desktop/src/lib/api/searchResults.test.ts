@@ -4,6 +4,7 @@ import type { GlobalSearchResult } from './search';
 import {
   mapGlobalSearchResultToSearchResult,
   searchResultBadgeClass,
+  searchResultHref,
   searchResultTypeLabel,
 } from '../utils/searchResults';
 
@@ -23,6 +24,17 @@ describe('global search result UI helpers', () => {
       title: 'Follow up',
       subtitle: 'Clinic Partners',
     });
+  });
+
+  it.each([
+    ['contact', '/contacts/123'],
+    ['organization', '/organizations/123'],
+    ['deal', '/deals/123'],
+    ['activity', '/activities'],
+    ['note', null],
+    ['tag', null],
+  ] as const)('uses the desktop destination for %s results', (type, href) => {
+    expect(searchResultHref({ type, id: '123', title: 'Sample', subtitle: '' })).toBe(href);
   });
 
   it('labels every global search entity type with translation fallback support', () => {

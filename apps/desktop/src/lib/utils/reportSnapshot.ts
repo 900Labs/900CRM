@@ -1,5 +1,6 @@
 import type { ActivityFunnelReport, PipelineConversionReport } from '$lib/api/reports';
 import type { StaleDealReport } from '$lib/utils/staleDealReport';
+import { escapeSpreadsheetCsvCell } from './csv';
 
 export type ReportFocus = '' | 'pipeline' | 'activity' | 'stale';
 
@@ -10,8 +11,10 @@ export interface ReportSnapshotRow {
   value: string;
 }
 
-export const REPORT_SNAPSHOT_HONESTY_NOTE =
-  'Current dataset snapshot. These ratios are not historical stage conversion.';
+const CONVERSION_NOTE =
+  'Deals that moved directly between the two stages divided by deals observed in the starting stage. '
+  + 'Each undeleted deal counts once per pair. '
+  + 'Existing and imported deals start at their first recorded stage. A blank rate means no deals were observed there.';
 
 export function defaultReportSnapshotFilename(now = new Date()): string {
   return `900crm-reports-${now.toISOString().slice(0, 10)}.csv`;
@@ -47,12 +50,13 @@ export function buildReportSnapshotRows({
   stale: StaleDealReport | null;
 }): ReportSnapshotRow[] {
   const rows: ReportSnapshotRow[] = [
-    { section: 'meta', name: 'snapshot', field: 'note', value: REPORT_SNAPSHOT_HONESTY_NOTE },
+    { section: 'meta', name: 'snapshot', field: 'note', value: 'Current dataset snapshot.' },
     { section: 'meta', name: 'snapshot', field: 'focus', value: focus || 'all' },
   ];
 
   if (includeSection(focus, 'pipeline') && pipeline) {
     rows.push(
+      { section: 'meta', name: 'pipeline_conversion', field: 'note', value: CONVERSION_NOTE },
       { section: 'pipeline', name: 'summary', field: 'generated_at', value: pipeline.generated_at },
       { section: 'pipeline', name: 'summary', field: 'total_deals', value: countValue(pipeline.total_deals) },
       { section: 'pipeline', name: 'summary', field: 'open_deals', value: countValue(pipeline.open_deals) },
@@ -71,9 +75,12 @@ export function buildReportSnapshotRows({
     for (const metric of pipeline.transition_metrics) {
       const name = `${metric.from_stage}->${metric.to_stage}`;
       rows.push(
-        { section: 'pipeline_funnel', name, field: 'current_stage_ratio', value: ratioValue(metric.ratio) },
-        { section: 'pipeline_funnel', name, field: 'from_count', value: countValue(metric.from_count) },
-        { section: 'pipeline_funnel', name, field: 'to_count', value: countValue(metric.to_count) },
+        { section: 'pipeline_conversion', name, field: 'observed_deals', value: countValue(metric.from_count) },
+        { section: 'pipeline_conversion', name, field: 'converted_deals', value: countValue(metric.to_count) },
+        {
+          section: 'pipeline_conversion', name, field: 'conversion_rate',
+          value: metric.from_count > 0 ? ratioValue(metric.ratio) : '',
+        },
       );
     }
   }
@@ -122,17 +129,22 @@ export function buildReportSnapshotRows({
   return rows;
 }
 
-function csvCell(value: string): string {
-  if (/[",\n\r]/.test(value)) {
-    return `"${value.replaceAll('"', '""')}"`;
-  }
-  return value;
-}
+const NUMERIC_REPORT_FIELDS = new Set([
+  'total_deals', 'open_deals', 'closed_won', 'closed_lost', 'win_rate',
+  'count', 'stage_share', 'observed_deals', 'converted_deals', 'conversion_rate',
+  'total_activities', 'completed_activities', 'pending_activities', 'overdue_activities',
+  'completion_rate', 'overdue_rate', 'total', 'completed', 'stale_days', 'quiet_days',
+]);
 
 export function reportSnapshotToCsv(rows: ReportSnapshotRow[]): string {
   const lines = ['section,name,field,value'];
   for (const row of rows) {
-    lines.push([row.section, row.name, row.field, row.value].map(csvCell).join(','));
+    lines.push([
+      escapeSpreadsheetCsvCell(row.section),
+      escapeSpreadsheetCsvCell(row.name),
+      escapeSpreadsheetCsvCell(row.field),
+      escapeSpreadsheetCsvCell(row.value, NUMERIC_REPORT_FIELDS.has(row.field)),
+    ].join(','));
   }
   return `${lines.join('\n')}\n`;
 }

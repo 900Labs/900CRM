@@ -20,6 +20,20 @@ impl CrmCore {
         storage::activities::list_activity_links_for_activities(&self.db.conn, &activity_ids)
     }
 
+    pub fn list_activity_links_for_activities_windowed(
+        &self,
+        activity_ids: &[String],
+        limit: Option<u32>,
+        offset: u32,
+    ) -> CrmResult<Vec<ActivityLink>> {
+        storage::activities::list_activity_links_for_activities_windowed(
+            &self.db.conn,
+            activity_ids,
+            limit,
+            offset,
+        )
+    }
+
     pub fn add_activity_link(
         &mut self,
         activity_id: &str,

@@ -6,14 +6,15 @@
 
 use std::collections::HashMap;
 
-use rusqlite::{params, Connection};
+use chrono::Local;
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
-use crate::storage::deals::{self, PipelineSummary};
-use crate::utils::{
-    datetime::{local_days_from_now_ymd, local_today_ymd, now_iso8601},
-    errors::CrmResult,
+use crate::storage::{
+    activities::{ActivityDueWindow, CLASSIFIED_ACTIVITY_DUES},
+    deals::{self, PipelineSummary},
 };
+use crate::utils::{datetime::now_iso8601, errors::CrmResult};
 
 const CANONICAL_STAGES: [&str; 6] = [
     "Lead",
@@ -23,6 +24,26 @@ const CANONICAL_STAGES: [&str; 6] = [
     "Closed Won",
     "Closed Lost",
 ];
+
+/// Match the desktop's known import aliases after JavaScript-style trimming.
+/// Preserve every other stage verbatim. Only pass trusted SQL column names.
+pub(crate) fn canonical_stage_sql(column: &str) -> String {
+    format!(
+        r#"CASE lower(trim({column}, char(
+            9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,
+            8199,8200,8201,8202,8232,8233,8239,8287,12288,65279
+        )))
+            WHEN 'lead' THEN 'Lead'
+            WHEN 'qualified' THEN 'Qualified'
+            WHEN 'proposal' THEN 'Proposal'
+            WHEN 'negotiation' THEN 'Negotiation'
+            WHEN 'closed won' THEN 'Closed Won'
+            WHEN 'closedwon' THEN 'Closed Won'
+            WHEN 'closed lost' THEN 'Closed Lost'
+            WHEN 'closedlost' THEN 'Closed Lost'
+            ELSE {column} END"#
+    )
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PipelineStageMetric {
@@ -37,8 +58,11 @@ pub struct PipelineStageMetric {
 pub struct StageTransitionMetric {
     pub from_stage: String,
     pub to_stage: String,
+    /// Distinct undeleted deals observed at the origin since tracking began.
     pub from_count: i64,
+    /// The subset that moved directly from the origin to this destination.
     pub to_count: i64,
+    /// Fraction in [0, 1], or zero when no deals were observed at the origin.
     pub ratio: f64,
 }
 
@@ -87,7 +111,17 @@ pub struct ActivityFunnelReport {
 }
 
 pub fn get_pipeline_conversion_report(conn: &Connection) -> CrmResult<PipelineConversionReport> {
+    // Keep current totals and all five historical rates on one read snapshot,
+    // including when another local process is editing the same workspace.
+    let snapshot = conn
+        .is_autocommit()
+        .then(|| conn.unchecked_transaction())
+        .transpose()?;
     let summaries = deals::get_pipeline_summary(conn)?;
+    let transition_metrics = stage_transitions(conn)?;
+    if let Some(snapshot) = snapshot {
+        snapshot.commit()?;
+    }
 
     let mut summary_by_stage: HashMap<String, PipelineSummary> = summaries
         .into_iter()
@@ -154,35 +188,6 @@ pub fn get_pipeline_conversion_report(conn: &Connection) -> CrmResult<PipelineCo
         0.0
     };
 
-    let transition_pairs = [
-        ("Lead", "Qualified"),
-        ("Qualified", "Proposal"),
-        ("Proposal", "Negotiation"),
-        ("Negotiation", "Closed Won"),
-        ("Negotiation", "Closed Lost"),
-    ];
-
-    let transition_metrics = transition_pairs
-        .iter()
-        .map(|(from_stage, to_stage)| {
-            let from_count = count_for(from_stage);
-            let to_count = count_for(to_stage);
-            let ratio = if from_count > 0 {
-                to_count as f64 / from_count as f64
-            } else {
-                0.0
-            };
-
-            StageTransitionMetric {
-                from_stage: (*from_stage).to_string(),
-                to_stage: (*to_stage).to_string(),
-                from_count,
-                to_count,
-                ratio,
-            }
-        })
-        .collect();
-
     Ok(PipelineConversionReport {
         generated_at: now_iso8601(),
         total_deals,
@@ -195,35 +200,86 @@ pub fn get_pipeline_conversion_report(conn: &Connection) -> CrmResult<PipelineCo
     })
 }
 
-pub fn get_activity_funnel_report(conn: &Connection) -> CrmResult<ActivityFunnelReport> {
-    let now = now_iso8601();
-    let local_today = local_today_ymd();
-    let local_day_7 = local_days_from_now_ymd(7);
-    let utc_today_prefix = format!("{}%", &now[..10.min(now.len())]);
+fn stage_transitions(conn: &Connection) -> CrmResult<Vec<StageTransitionMetric>> {
+    let transition_pairs = [
+        ("Lead", "Qualified"),
+        ("Qualified", "Proposal"),
+        ("Proposal", "Negotiation"),
+        ("Negotiation", "Closed Won"),
+        ("Negotiation", "Closed Lost"),
+    ];
 
-    let row = conn.query_row(
+    // Each observed deal contributes at most one vote per pair, even after a
+    // regression and a second conversion. A skip never implies a direct move.
+    let mut statement = conn.prepare(
         r#"
+        SELECT COUNT(*), COUNT(*) FILTER (WHERE EXISTS (
+            SELECT 1 FROM deal_stage_history movement
+            WHERE movement.deal_id = visits.deal_id
+              AND movement.from_stage = ?1 AND movement.to_stage = ?2
+        ))
+        FROM (
+            SELECT DISTINCT deal_id FROM deal_stage_history WHERE to_stage = ?1
+        ) visits
+        JOIN deals d ON d.id = visits.deal_id
+        WHERE d.deleted_at IS NULL
+        "#,
+    )?;
+    transition_pairs
+        .into_iter()
+        .map(|(from_stage, to_stage)| {
+            let (from_count, to_count): (i64, i64) = statement
+                .query_row([from_stage, to_stage], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            let ratio = if from_count > 0 {
+                to_count as f64 / from_count as f64
+            } else {
+                0.0
+            };
+
+            Ok(StageTransitionMetric {
+                from_stage: from_stage.to_string(),
+                to_stage: to_stage.to_string(),
+                from_count,
+                to_count,
+                ratio,
+            })
+        })
+        .collect()
+}
+
+pub fn get_activity_funnel_report(conn: &Connection) -> CrmResult<ActivityFunnelReport> {
+    get_activity_funnel_report_at(conn, &ActivityDueWindow::at(Local::now())?)
+}
+
+fn get_activity_funnel_report_at(
+    conn: &Connection,
+    window: &ActivityDueWindow,
+) -> CrmResult<ActivityFunnelReport> {
+    let row = conn.query_row(
+        &format!(
+            r#"
+        {CLASSIFIED_ACTIVITY_DUES}
         SELECT
             COUNT(*) AS total,
-            SUM(CASE WHEN completed = 1 THEN 1 ELSE 0 END) AS completed,
-            SUM(CASE WHEN completed = 0 AND due_date IS NOT NULL AND ((length(due_date) = 10 AND due_date < ?3) OR (length(due_date) > 10 AND due_date < ?1)) THEN 1 ELSE 0 END) AS overdue,
-            SUM(CASE WHEN completed = 0 AND ((length(due_date) = 10 AND due_date = ?3) OR (length(due_date) > 10 AND due_date LIKE ?2)) THEN 1 ELSE 0 END) AS due_today,
-            SUM(CASE WHEN completed = 0 AND due_date IS NOT NULL AND substr(due_date, 1, 10) > ?3 AND substr(due_date, 1, 10) <= ?4 THEN 1 ELSE 0 END) AS due_next_7_days,
-            SUM(CASE WHEN completed = 0 AND due_date IS NOT NULL AND substr(due_date, 1, 10) > ?4 THEN 1 ELSE 0 END) AS due_later,
-            SUM(CASE WHEN completed = 0 AND due_date IS NULL THEN 1 ELSE 0 END) AS no_due_date
-        FROM activities
-        WHERE deleted_at IS NULL
-        "#,
-        params![now, utc_today_prefix, local_today, local_day_7],
+            COUNT(CASE WHEN completed = 1 THEN 1 END) AS completed,
+            COUNT(CASE WHEN due_bucket = 'overdue' THEN 1 END) AS overdue,
+            COUNT(CASE WHEN due_bucket = 'today' THEN 1 END) AS due_today,
+            COUNT(CASE WHEN due_bucket = 'next_7_days' THEN 1 END) AS due_next_7_days,
+            COUNT(CASE WHEN due_bucket = 'later' THEN 1 END) AS due_later,
+            COUNT(CASE WHEN due_bucket = 'unscheduled' THEN 1 END) AS no_due_date
+        FROM classified
+        "#
+        ),
+        window.params(),
         |row| {
             Ok((
-                row.get::<_, Option<i64>>(0)?.unwrap_or(0),
-                row.get::<_, Option<i64>>(1)?.unwrap_or(0),
-                row.get::<_, Option<i64>>(2)?.unwrap_or(0),
-                row.get::<_, Option<i64>>(3)?.unwrap_or(0),
-                row.get::<_, Option<i64>>(4)?.unwrap_or(0),
-                row.get::<_, Option<i64>>(5)?.unwrap_or(0),
-                row.get::<_, Option<i64>>(6)?.unwrap_or(0),
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, i64>(5)?,
+                row.get::<_, i64>(6)?,
             ))
         },
     )?;
@@ -253,24 +309,24 @@ pub fn get_activity_funnel_report(conn: &Connection) -> CrmResult<ActivityFunnel
         no_due_date: row.6,
     };
 
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         r#"
+        {CLASSIFIED_ACTIVITY_DUES}
         SELECT
             activity_type,
             COUNT(*) AS total,
-            SUM(CASE WHEN completed = 1 THEN 1 ELSE 0 END) AS completed,
-            SUM(CASE WHEN completed = 0 AND due_date IS NOT NULL AND ((length(due_date) = 10 AND due_date < ?2) OR (length(due_date) > 10 AND due_date < ?1)) THEN 1 ELSE 0 END) AS overdue
-        FROM activities
-        WHERE deleted_at IS NULL
+            COUNT(CASE WHEN completed = 1 THEN 1 END) AS completed,
+            COUNT(CASE WHEN due_bucket = 'overdue' THEN 1 END) AS overdue
+        FROM classified
         GROUP BY activity_type
         ORDER BY total DESC, activity_type ASC
-        "#,
-    )?;
+        "#
+    ))?;
 
-    let rows = stmt.query_map(params![now, local_today], |row| {
-        let total = row.get::<_, Option<i64>>(1)?.unwrap_or(0);
-        let completed = row.get::<_, Option<i64>>(2)?.unwrap_or(0);
-        let overdue = row.get::<_, Option<i64>>(3)?.unwrap_or(0);
+    let rows = stmt.query_map(window.params(), |row| {
+        let total = row.get::<_, i64>(1)?;
+        let completed = row.get::<_, i64>(2)?;
+        let overdue = row.get::<_, i64>(3)?;
         let pending = (total - completed - overdue).max(0);
 
         Ok(ActivityTypeMetric {
@@ -287,10 +343,10 @@ pub fn get_activity_funnel_report(conn: &Connection) -> CrmResult<ActivityFunnel
         })
     })?;
 
-    let by_type = rows.filter_map(|row| row.ok()).collect();
+    let by_type = rows.collect::<Result<_, _>>()?;
 
     Ok(ActivityFunnelReport {
-        generated_at: now_iso8601(),
+        generated_at: window.generated_at.clone(),
         total_activities,
         completed_activities,
         pending_activities,
@@ -300,4 +356,189 @@ pub fn get_activity_funnel_report(conn: &Connection) -> CrmResult<ActivityFunnel
         by_type,
         due_buckets,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{get_activity_funnel_report_at, ActivityDueWindow, CLASSIFIED_ACTIVITY_DUES};
+    use crate::storage::activities::{get_activity_stats_counts_at, register_due_instant_function};
+    use chrono::{DateTime, FixedOffset, TimeDelta, TimeZone, Utc};
+    use rusqlite::{params, Connection};
+
+    fn assert_activity_due_buckets(now: DateTime<FixedOffset>) {
+        let conn = Connection::open_in_memory().unwrap();
+        register_due_instant_function(&conn).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE activities (
+                id TEXT, activity_type TEXT, due_date TEXT, completed INTEGER, deleted_at TEXT
+            )",
+        )
+        .unwrap();
+
+        let timezone = now.timezone();
+        let local = |day, hour, minute, seconds| {
+            timezone
+                .with_ymd_and_hms(2026, 3, day, hour, minute, seconds)
+                .unwrap()
+                .with_timezone(&Utc)
+                .to_rfc3339()
+        };
+        let earlier = (now - TimeDelta::milliseconds(1)).to_rfc3339();
+        let at_now = now.to_rfc3339();
+        let today_late = local(8, 23, 59, 59);
+        let tomorrow = local(9, 0, 0, 0);
+        let last_next_week = local(15, 23, 59, 59);
+        let later = local(16, 0, 0, 0);
+
+        let rows = [
+            (
+                "01-date-overdue",
+                Some("2026-03-07"),
+                0,
+                None,
+                Some("overdue"),
+            ),
+            (
+                "02-timed-overdue",
+                Some(earlier.as_str()),
+                0,
+                None,
+                Some("overdue"),
+            ),
+            ("03-date-today", Some("2026-03-08"), 0, None, Some("today")),
+            ("04-at-now", Some(at_now.as_str()), 0, None, Some("today")),
+            (
+                "05-last-today",
+                Some(today_late.as_str()),
+                0,
+                None,
+                Some("today"),
+            ),
+            (
+                "06-tomorrow",
+                Some(tomorrow.as_str()),
+                0,
+                None,
+                Some("next_7_days"),
+            ),
+            (
+                "07-last-next-week",
+                Some(last_next_week.as_str()),
+                0,
+                None,
+                Some("next_7_days"),
+            ),
+            (
+                "08-date-next-week",
+                Some("2026-03-15"),
+                0,
+                None,
+                Some("next_7_days"),
+            ),
+            ("09-later", Some(later.as_str()), 0, None, Some("later")),
+            ("10-date-later", Some("2026-03-16"), 0, None, Some("later")),
+            ("11-no-date", None, 0, None, Some("unscheduled")),
+            (
+                "12-invalid-date",
+                Some("invalid"),
+                0,
+                None,
+                Some("unscheduled"),
+            ),
+            ("13-completed", Some("2026-03-07"), 1, None, None),
+            ("14-deleted", Some("2026-03-07"), 0, Some("deleted"), None),
+        ];
+        for (id, due_date, completed, deleted_at, _) in rows {
+            conn.execute(
+                "INSERT INTO activities VALUES (?1, 'call', ?2, ?3, ?4)",
+                params![id, due_date, completed, deleted_at],
+            )
+            .unwrap();
+        }
+
+        let window = ActivityDueWindow::at(now).unwrap();
+        let mut stmt = conn
+            .prepare(&format!(
+                "{CLASSIFIED_ACTIVITY_DUES} SELECT id, due_bucket FROM classified ORDER BY id"
+            ))
+            .unwrap();
+        let classified = stmt
+            .query_map(window.params(), |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let expected = rows
+            .into_iter()
+            .filter(|(_, _, _, deleted_at, _)| deleted_at.is_none())
+            .map(|(id, _, _, _, bucket)| (id.to_string(), bucket.map(str::to_string)))
+            .collect::<Vec<_>>();
+        assert_eq!(classified, expected);
+
+        let report = get_activity_funnel_report_at(&conn, &window).unwrap();
+        let buckets = report.due_buckets;
+        assert_eq!(report.total_activities, 13);
+        assert_eq!(report.completed_activities, 1);
+        assert_eq!(report.pending_activities, 10);
+        assert_eq!(report.overdue_activities, 2);
+        assert_eq!(report.by_type[0].overdue, 2);
+        assert_eq!(buckets.overdue, 2);
+        assert_eq!(buckets.due_today, 3);
+        assert_eq!(buckets.due_next_7_days, 3);
+        assert_eq!(buckets.due_later, 2);
+        assert_eq!(buckets.no_due_date, 2);
+
+        let dashboard = get_activity_stats_counts_at(&conn, &window).unwrap();
+        assert_eq!(dashboard.overdue, buckets.overdue);
+        assert_eq!(dashboard.due_today, buckets.due_today);
+    }
+
+    #[test]
+    fn activity_buckets_are_exclusive_just_after_midnight_east_of_utc() {
+        assert_activity_due_buckets(
+            DateTime::parse_from_rfc3339("2026-03-08T00:30:00+05:30").unwrap(),
+        );
+    }
+
+    #[test]
+    fn activity_buckets_are_exclusive_just_before_midnight_west_of_utc() {
+        assert_activity_due_buckets(
+            DateTime::parse_from_rfc3339("2026-03-08T23:30:00-07:00").unwrap(),
+        );
+    }
+
+    #[test]
+    fn original_activity_due_regressions() {
+        for (now, due, overdue, today) in [
+            ("2026-12-13T12:00:00Z", "2026-12-13T11:00:00Z", 1, 0),
+            ("2026-12-13T00:15:00+01:00", "2026-12-13T08:00:00Z", 0, 1),
+            ("2026-12-13T21:30:00-08:00", "2026-12-14T04:30:00Z", 1, 0),
+        ] {
+            let conn = Connection::open_in_memory().unwrap();
+            register_due_instant_function(&conn).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE activities (
+                    activity_type TEXT, due_date TEXT, completed INTEGER, deleted_at TEXT
+                )",
+            )
+            .unwrap();
+            conn.execute("INSERT INTO activities VALUES ('call', ?1, 0, NULL)", [due])
+                .unwrap();
+            let window = ActivityDueWindow::at(DateTime::parse_from_rfc3339(now).unwrap()).unwrap();
+            let result = get_activity_funnel_report_at(&conn, &window)
+                .unwrap()
+                .due_buckets;
+            assert_eq!(result.overdue, overdue, "now={now}, due={due}");
+            assert_eq!(result.due_today, today, "now={now}, due={due}");
+            assert_eq!(
+                result.due_next_7_days + result.due_later + result.no_due_date,
+                0
+            );
+            println!(
+                "now={now} due={due} overdue={} today={}",
+                result.overdue, result.due_today
+            );
+        }
+    }
 }

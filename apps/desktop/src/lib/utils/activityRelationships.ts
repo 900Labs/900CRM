@@ -1,14 +1,15 @@
-import type { Activity, ActivityLink } from '$lib/api/activities';
-import { addActivityLink, listActivityLinksForActivities } from '$lib/api/activities';
+import type { Activity, ActivityLink, ActivityRelationshipRecords } from '$lib/api/activities';
+import { listActivityLinksForActivities } from '$lib/api/activities';
 import type { Contact } from '$lib/api/contacts';
-import { listContacts } from '$lib/api/contacts';
+import { listAllContacts, MAX_LIST_CONTACTS_PAGE_SIZE } from '$lib/api/contacts';
 import type { Deal } from '$lib/api/deals';
-import { listDeals } from '$lib/api/deals';
+import { listAllDeals } from '$lib/api/deals';
 import type { Organization } from '$lib/api/organizations';
 import { listOrganizations } from '$lib/api/organizations';
+import { activityDueTimestamp } from '$lib/utils/activityDue';
 import { contactDisplayName } from '$lib/utils/dealRelationships';
 
-export const ACTIVITY_RELATIONSHIP_CONTACT_PAGE_SIZE = 500;
+export const ACTIVITY_RELATIONSHIP_CONTACT_PAGE_SIZE = MAX_LIST_CONTACTS_PAGE_SIZE;
 
 export interface ActivityRelationshipLookups {
   contacts: Contact[];
@@ -75,7 +76,23 @@ function hasActiveLink(
 export function deriveActivityRelationshipLabels(
   activity: Pick<Activity, 'contactId' | 'contactName' | 'dealId' | 'dealName'>,
   links: ActivityLink[],
-  lookups: ActivityRelationshipLookups,
+  lookups: ActivityRelationshipRecords,
+): ActivityRelationshipLabels {
+  return resolveActivityRelationshipLabels(activity, links, {
+    contact: (id) => lookups.contacts.find((record) => record.id === id),
+    organization: (id) => lookups.organizations.find((record) => record.id === id),
+    deal: (id) => lookups.deals.find((record) => record.id === id),
+  });
+}
+
+function resolveActivityRelationshipLabels(
+  activity: Pick<Activity, 'contactId' | 'contactName' | 'dealId' | 'dealName'>,
+  links: ActivityLink[],
+  get: {
+    contact: (id: string) => ActivityRelationshipRecords['contacts'][number] | undefined;
+    organization: (id: string) => ActivityRelationshipRecords['organizations'][number] | undefined;
+    deal: (id: string) => ActivityRelationshipRecords['deals'][number] | undefined;
+  },
 ): ActivityRelationshipLabels {
   const contactIds = uniqueIds([...linkedIds(links, 'contact'), activity.contactId]);
   const organizationIds = uniqueIds(linkedIds(links, 'organization'));
@@ -83,21 +100,21 @@ export function deriveActivityRelationshipLabels(
 
   return {
     contacts: contactIds.map((id) => {
-      const contact = lookups.contacts.find((candidate) => candidate.id === id);
+      const contact = get.contact(id);
       return {
         id,
         label: contact ? contactDisplayName(contact) : activity.contactId === id ? activity.contactName ?? id : id,
       };
     }),
     organizations: organizationIds.map((id) => {
-      const organization = lookups.organizations.find((candidate) => candidate.id === id);
+      const organization = get.organization(id);
       return {
         id,
         label: organization?.name.trim() || id,
       };
     }),
     deals: dealIds.map((id) => {
-      const deal = lookups.deals.find((candidate) => candidate.id === id);
+      const deal = get.deal(id);
       return {
         id,
         label: deal?.name.trim() || (activity.dealId === id ? activity.dealName ?? id : id),
@@ -145,6 +162,25 @@ export function filterActivitiesByRelationship(
   );
 }
 
+export function groupActivitiesByDeal(activities: Activity[], linkIndex: ActivityLinkIndex): Map<string, Activity[]> {
+  const byDeal = new Map<string, Activity[]>();
+  for (const activity of activities) {
+    const dealIds = new Set(linkedIds(linkIndex[activity.id] ?? [], 'deal'));
+    const directDealId = normalizeId(activity.dealId);
+    if (directDealId) dealIds.add(directDealId);
+
+    for (const dealId of dealIds) {
+      const related = byDeal.get(dealId);
+      if (related) {
+        related.push(activity);
+      } else {
+        byDeal.set(dealId, [activity]);
+      }
+    }
+  }
+  return byDeal;
+}
+
 function parsedTime(value: string | null | undefined): number | null {
   const time = Date.parse(value ?? '');
   return Number.isFinite(time) ? time : null;
@@ -158,8 +194,8 @@ export function activityUpdatedTime(
 
 export function sortActivitiesForDetailTimeline(activities: Activity[]): Activity[] {
   return [...activities].sort((left, right) => {
-    const leftDue = parsedTime(left.dueDate);
-    const rightDue = parsedTime(right.dueDate);
+    const leftDue = activityDueTimestamp(left.dueDate);
+    const rightDue = activityDueTimestamp(right.dueDate);
 
     if (leftDue !== null && rightDue !== null) {
       return leftDue - rightDue;
@@ -180,47 +216,38 @@ export function sortActivitiesForDetailTimeline(activities: Activity[]): Activit
 export function relationshipLabelsByActivityId(
   activities: Activity[],
   linkIndex: ActivityLinkIndex,
-  lookups: ActivityRelationshipLookups,
+  lookups: ActivityRelationshipRecords,
 ): Record<string, ActivityRelationshipLabels> {
+  if (activities.length === 0) return {};
+  const contacts = new Map(lookups.contacts.map((contact) => [contact.id, contact]));
+  const organizations = new Map(lookups.organizations.map((organization) => [organization.id, organization]));
+  const deals = new Map(lookups.deals.map((deal) => [deal.id, deal]));
+  const lookup = {
+    contact: (id: string) => contacts.get(id),
+    organization: (id: string) => organizations.get(id),
+    deal: (id: string) => deals.get(id),
+  };
   return Object.fromEntries(
     activities.map((activity) => [
       activity.id,
-      deriveActivityRelationshipLabels(activity, linkIndex[activity.id] ?? [], lookups),
+      resolveActivityRelationshipLabels(activity, linkIndex[activity.id] ?? [], lookup),
     ])
   );
 }
 
 export async function loadActivityRelationshipContacts(): Promise<Contact[]> {
-  const contacts: Contact[] = [];
-  let page = 1;
-  let total = 0;
-
-  do {
-    const result = await listContacts({
-      page,
-      pageSize: ACTIVITY_RELATIONSHIP_CONTACT_PAGE_SIZE,
-      sortBy: 'name',
-      sortDir: 'asc',
-    });
-
-    contacts.push(...result.contacts);
-    total = result.total;
-
-    if (result.contacts.length === 0) {
-      break;
-    }
-
-    page += 1;
-  } while (contacts.length < total);
-
-  return contacts;
+  return listAllContacts({
+    pageSize: ACTIVITY_RELATIONSHIP_CONTACT_PAGE_SIZE,
+    sortBy: 'name',
+    sortDir: 'asc',
+  });
 }
 
 export async function loadActivityRelationshipLookups(): Promise<ActivityRelationshipLookups> {
   const [contacts, organizations, deals] = await Promise.all([
     loadActivityRelationshipContacts(),
     listOrganizations(),
-    listDeals({ sortBy: 'name', sortDir: 'asc', pageSize: 500 }),
+    listAllDeals({ sortBy: 'name', sortDir: 'asc', pageSize: 500 }),
   ]);
 
   return { contacts, organizations, deals };
@@ -241,21 +268,4 @@ export async function loadActivityLinkIndex(activityIds: string[]): Promise<Acti
   }
 
   return index;
-}
-
-export async function addSelectedActivityLinks(
-  activityId: string,
-  selection: ActivityRelationshipSelection,
-): Promise<void> {
-  const additions = [
-    selection.contactId ? addActivityLink(activityId, 'contact', selection.contactId) : null,
-    selection.organizationId ? addActivityLink(activityId, 'organization', selection.organizationId) : null,
-    selection.dealId ? addActivityLink(activityId, 'deal', selection.dealId) : null,
-  ].filter((addition): addition is Promise<ActivityLink> => addition !== null);
-
-  if (additions.length === 0) {
-    return;
-  }
-
-  await Promise.all(additions);
 }

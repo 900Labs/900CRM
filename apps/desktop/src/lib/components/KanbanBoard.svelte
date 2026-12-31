@@ -17,6 +17,7 @@
    */
 
   import { t } from '$lib/i18n';
+  import { keyedItems } from '$lib/utils/listKeys';
   import EmptyState from './EmptyState.svelte';
 
   // ── Types ──────────────────────────────────────────────────────────────────
@@ -95,27 +96,27 @@
   }
 </script>
 
-<div class="kanban-board" role="region" aria-label="Kanban board">
+<div class="kanban-board" role="region" aria-label={t('deals.title')}>
   {#each columns as column (column.id)}
     <div class="kanban-column">
       <!-- Column header -->
       <div class="kanban-column-header">
         <div class="column-title-wrap">
-          <span class="column-title">{column.label}</span>
+          <bdi class="column-title">{column.label}</bdi>
           <span class="badge badge-neutral column-count">
             {column.count ?? column.items.length}
           </span>
         </div>
 
         {#if column.totalValue}
-          <span class="column-value">{column.totalValue}</span>
+          <bdi class="column-value">{column.totalValue}</bdi>
         {/if}
 
         {#if onadddeal}
           <button
             class="icon-btn column-add-btn"
             onclick={() => onadddeal?.(column.id)}
-            aria-label="{t('deals.addDeal')} to {column.label}"
+            aria-label="{t('deals.addDeal')} — {column.label}"
             title="{t('deals.addDeal')}"
             type="button"
           >
@@ -131,7 +132,7 @@
         class="kanban-column-body"
         class:drop-target={overColumnId === column.id && draggingFromColumn !== column.id}
         role="list"
-        aria-label="{column.label} items"
+        aria-label={column.label}
         ondragover={(e) => handleDragOver(e, column.id)}
         ondragleave={(e) => handleDragLeave(e, column.id)}
         ondrop={(e) => handleDrop(e, column.id)}
@@ -143,7 +144,7 @@
             compact={true}
           />
         {:else}
-          {#each column.items as item}
+          {#each keyedItems(column.items) as { item, key } (key)}
             {@const itemId = (item as Record<string, unknown>).id as string}
             <div
               class="kanban-item"
@@ -190,7 +191,7 @@
 
   .column-value {
     font-size: var(--text-xs);
-    color: var(--text-tertiary);
+    color: var(--text-secondary);
     white-space: nowrap;
     margin-inline-end: var(--space-2);
   }

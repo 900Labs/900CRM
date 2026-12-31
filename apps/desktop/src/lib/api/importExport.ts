@@ -34,6 +34,9 @@ export type ContactImportTargetField =
   | 'city'
   | 'country'
   | 'notes'
+  | 'contact_type'
+  | 'lifecycle'
+  | 'owner'
   | CustomFieldImportTargetField;
 export type OrganizationImportTargetField =
   | 'name'
@@ -308,6 +311,7 @@ export interface LocalBackup {
 export interface ImportWithBackupResult {
   import: ImportResult;
   backup: LocalBackup;
+  backup_grant_id: string;
 }
 
 export interface ImportPreflightReport {
@@ -315,6 +319,7 @@ export interface ImportPreflightReport {
   total_rows: number;
   duplicate_warning_count: number;
   warnings: ImportDuplicateWarning[];
+  validation_errors?: string[];
 }
 
 export interface ImportDuplicateWarning {
@@ -476,56 +481,56 @@ function importOptionArgs(options?: ImportOptions) {
     : { merge_duplicates: options.mergeDuplicates };
 }
 
-function filePathArgs(filePath: string, options?: ImportOptions) {
-  return { file_path: filePath, ...importOptionArgs(options) };
+function grantArgs(grantId: string, options?: ImportOptions) {
+  return { grant_id: grantId, ...importOptionArgs(options) };
 }
 
-function filePathAndMappingArgs<TTarget extends string>(
-  filePath: string,
+function grantAndMappingArgs<TTarget extends string>(
+  grantId: string,
   mapping: ImportColumnMapping<TTarget>,
   options?: ImportOptions,
 ) {
-  return { file_path: filePath, mapping, ...importOptionArgs(options) };
+  return { grant_id: grantId, mapping, ...importOptionArgs(options) };
 }
 
 export async function importContactsCsv(
-  filePath: string,
+  grantId: string,
   options?: ImportOptions,
 ): Promise<ImportWithBackupResult> {
-  return invoke<ImportWithBackupResult>(importCommands.csv.contacts, filePathArgs(filePath, options));
+  return invoke<ImportWithBackupResult>(importCommands.csv.contacts, grantArgs(grantId, options));
 }
 
 export async function importContactsJson(
-  filePath: string,
+  grantId: string,
   options?: ImportOptions,
 ): Promise<ImportWithBackupResult> {
-  return invoke<ImportWithBackupResult>(importCommands.json.contacts, filePathArgs(filePath, options));
+  return invoke<ImportWithBackupResult>(importCommands.json.contacts, grantArgs(grantId, options));
 }
 
-export async function exportContactsCsv(filePath: string): Promise<number> {
-  return invoke<number>(exportCommands.csv.contacts, filePathArgs(filePath));
+export async function exportContactsCsv(grantId: string): Promise<number> {
+  return invoke<number>(exportCommands.csv.contacts, grantArgs(grantId));
 }
 
-export async function exportContactsJson(filePath: string): Promise<number> {
-  return invoke<number>(exportCommands.json.contacts, filePathArgs(filePath));
+export async function exportContactsJson(grantId: string): Promise<number> {
+  return invoke<number>(exportCommands.json.contacts, grantArgs(grantId));
 }
 
 export async function preflightContactsCsvImport(
-  filePath: string,
+  grantId: string,
 ): Promise<ImportPreflightReport> {
-  return invoke<ImportPreflightReport>(preflightCommands.contacts, filePathArgs(filePath));
+  return invoke<ImportPreflightReport>(preflightCommands.contacts, grantArgs(grantId));
 }
 
 export async function preflightContactsJsonImport(
-  filePath: string,
+  grantId: string,
 ): Promise<ImportPreflightReport> {
-  return invoke<ImportPreflightReport>(preflightJsonCommands.contacts, filePathArgs(filePath));
+  return invoke<ImportPreflightReport>(preflightJsonCommands.contacts, grantArgs(grantId));
 }
 
 export async function previewContactsJsonImport(
-  filePath: string,
+  grantId: string,
 ): Promise<JsonImportPreview> {
-  return invoke<JsonImportPreview>(previewJsonCommands.contacts, filePathArgs(filePath));
+  return invoke<JsonImportPreview>(previewJsonCommands.contacts, grantArgs(grantId));
 }
 
 export async function rollbackCompletedImport(
@@ -537,791 +542,791 @@ export async function rollbackCompletedImport(
 }
 
 export async function importContactsCsvWithMapping(
-  filePath: string,
+  grantId: string,
   mapping: ImportColumnMapping<ContactImportTargetField>,
   options?: ImportOptions,
 ): Promise<ImportWithBackupResult> {
   return invoke<ImportWithBackupResult>(
     importWithMappingCommands.contacts,
-    filePathAndMappingArgs(filePath, mapping, options),
+    grantAndMappingArgs(grantId, mapping, options),
   );
 }
 
 export async function importContactsJsonWithMapping(
-  filePath: string,
+  grantId: string,
   mapping: ImportColumnMapping<ContactImportTargetField>,
   options?: ImportOptions,
 ): Promise<ImportWithBackupResult> {
   return invoke<ImportWithBackupResult>(
     importJsonWithMappingCommands.contacts,
-    filePathAndMappingArgs(filePath, mapping, options),
+    grantAndMappingArgs(grantId, mapping, options),
   );
 }
 
 export async function preflightContactsCsvImportWithMapping(
-  filePath: string,
+  grantId: string,
   mapping: ImportColumnMapping<ContactImportTargetField>,
 ): Promise<ImportPreflightReport> {
   return invoke<ImportPreflightReport>(
     preflightWithMappingCommands.contacts,
-    filePathAndMappingArgs(filePath, mapping),
+    grantAndMappingArgs(grantId, mapping),
   );
 }
 
 export async function preflightContactsJsonImportWithMapping(
-  filePath: string,
+  grantId: string,
   mapping: ImportColumnMapping<ContactImportTargetField>,
 ): Promise<ImportPreflightReport> {
   return invoke<ImportPreflightReport>(
     preflightJsonWithMappingCommands.contacts,
-    filePathAndMappingArgs(filePath, mapping),
+    grantAndMappingArgs(grantId, mapping),
   );
 }
 
 export async function importDealsCsv(
-  filePath: string,
+  grantId: string,
   options?: ImportOptions,
 ): Promise<ImportWithBackupResult> {
-  return invoke<ImportWithBackupResult>(importCommands.csv.deals, filePathArgs(filePath, options));
+  return invoke<ImportWithBackupResult>(importCommands.csv.deals, grantArgs(grantId, options));
 }
 
 export async function importDealsJson(
-  filePath: string,
+  grantId: string,
   options?: ImportOptions,
 ): Promise<ImportWithBackupResult> {
-  return invoke<ImportWithBackupResult>(importCommands.json.deals, filePathArgs(filePath, options));
+  return invoke<ImportWithBackupResult>(importCommands.json.deals, grantArgs(grantId, options));
 }
 
-export async function exportDealsCsv(filePath: string): Promise<number> {
-  return invoke<number>(exportCommands.csv.deals, filePathArgs(filePath));
+export async function exportDealsCsv(grantId: string): Promise<number> {
+  return invoke<number>(exportCommands.csv.deals, grantArgs(grantId));
 }
 
-export async function exportDealsJson(filePath: string): Promise<number> {
-  return invoke<number>(exportCommands.json.deals, filePathArgs(filePath));
+export async function exportDealsJson(grantId: string): Promise<number> {
+  return invoke<number>(exportCommands.json.deals, grantArgs(grantId));
 }
 
-export async function preflightDealsCsvImport(filePath: string): Promise<ImportPreflightReport> {
-  return invoke<ImportPreflightReport>(preflightCommands.deals, filePathArgs(filePath));
+export async function preflightDealsCsvImport(grantId: string): Promise<ImportPreflightReport> {
+  return invoke<ImportPreflightReport>(preflightCommands.deals, grantArgs(grantId));
 }
 
-export async function preflightDealsJsonImport(filePath: string): Promise<ImportPreflightReport> {
-  return invoke<ImportPreflightReport>(preflightJsonCommands.deals, filePathArgs(filePath));
+export async function preflightDealsJsonImport(grantId: string): Promise<ImportPreflightReport> {
+  return invoke<ImportPreflightReport>(preflightJsonCommands.deals, grantArgs(grantId));
 }
 
-export async function previewDealsJsonImport(filePath: string): Promise<JsonImportPreview> {
-  return invoke<JsonImportPreview>(previewJsonCommands.deals, filePathArgs(filePath));
+export async function previewDealsJsonImport(grantId: string): Promise<JsonImportPreview> {
+  return invoke<JsonImportPreview>(previewJsonCommands.deals, grantArgs(grantId));
 }
 
 export async function importDealsCsvWithMapping(
-  filePath: string,
+  grantId: string,
   mapping: ImportColumnMapping<DealImportTargetField>,
   options?: ImportOptions,
 ): Promise<ImportWithBackupResult> {
   return invoke<ImportWithBackupResult>(
     importWithMappingCommands.deals,
-    filePathAndMappingArgs(filePath, mapping, options),
+    grantAndMappingArgs(grantId, mapping, options),
   );
 }
 
 export async function importDealsJsonWithMapping(
-  filePath: string,
+  grantId: string,
   mapping: ImportColumnMapping<DealImportTargetField>,
   options?: ImportOptions,
 ): Promise<ImportWithBackupResult> {
   return invoke<ImportWithBackupResult>(
     importJsonWithMappingCommands.deals,
-    filePathAndMappingArgs(filePath, mapping, options),
+    grantAndMappingArgs(grantId, mapping, options),
   );
 }
 
 export async function preflightDealsCsvImportWithMapping(
-  filePath: string,
+  grantId: string,
   mapping: ImportColumnMapping<DealImportTargetField>,
 ): Promise<ImportPreflightReport> {
   return invoke<ImportPreflightReport>(
     preflightWithMappingCommands.deals,
-    filePathAndMappingArgs(filePath, mapping),
+    grantAndMappingArgs(grantId, mapping),
   );
 }
 
 export async function preflightDealsJsonImportWithMapping(
-  filePath: string,
+  grantId: string,
   mapping: ImportColumnMapping<DealImportTargetField>,
 ): Promise<ImportPreflightReport> {
   return invoke<ImportPreflightReport>(
     preflightJsonWithMappingCommands.deals,
-    filePathAndMappingArgs(filePath, mapping),
+    grantAndMappingArgs(grantId, mapping),
   );
 }
 
 export async function importActivitiesCsv(
-  filePath: string,
+  grantId: string,
   options?: ImportOptions,
 ): Promise<ImportWithBackupResult> {
-  return invoke<ImportWithBackupResult>(importCommands.csv.activities, filePathArgs(filePath, options));
+  return invoke<ImportWithBackupResult>(importCommands.csv.activities, grantArgs(grantId, options));
 }
 
 export async function importActivitiesJson(
-  filePath: string,
+  grantId: string,
   options?: ImportOptions,
 ): Promise<ImportWithBackupResult> {
-  return invoke<ImportWithBackupResult>(importCommands.json.activities, filePathArgs(filePath, options));
+  return invoke<ImportWithBackupResult>(importCommands.json.activities, grantArgs(grantId, options));
 }
 
-export async function exportActivitiesCsv(filePath: string): Promise<number> {
-  return invoke<number>(exportCommands.csv.activities, filePathArgs(filePath));
+export async function exportActivitiesCsv(grantId: string): Promise<number> {
+  return invoke<number>(exportCommands.csv.activities, grantArgs(grantId));
 }
 
-export async function exportActivitiesJson(filePath: string): Promise<number> {
-  return invoke<number>(exportCommands.json.activities, filePathArgs(filePath));
+export async function exportActivitiesJson(grantId: string): Promise<number> {
+  return invoke<number>(exportCommands.json.activities, grantArgs(grantId));
 }
 
 export async function preflightActivitiesCsvImport(
-  filePath: string,
+  grantId: string,
 ): Promise<ImportPreflightReport> {
-  return invoke<ImportPreflightReport>(preflightCommands.activities, filePathArgs(filePath));
+  return invoke<ImportPreflightReport>(preflightCommands.activities, grantArgs(grantId));
 }
 
 export async function preflightActivitiesJsonImport(
-  filePath: string,
+  grantId: string,
 ): Promise<ImportPreflightReport> {
-  return invoke<ImportPreflightReport>(preflightJsonCommands.activities, filePathArgs(filePath));
+  return invoke<ImportPreflightReport>(preflightJsonCommands.activities, grantArgs(grantId));
 }
 
 export async function previewActivitiesJsonImport(
-  filePath: string,
+  grantId: string,
 ): Promise<JsonImportPreview> {
-  return invoke<JsonImportPreview>(previewJsonCommands.activities, filePathArgs(filePath));
+  return invoke<JsonImportPreview>(previewJsonCommands.activities, grantArgs(grantId));
 }
 
 export async function importActivitiesCsvWithMapping(
-  filePath: string,
+  grantId: string,
   mapping: ImportColumnMapping<ActivityImportTargetField>,
   options?: ImportOptions,
 ): Promise<ImportWithBackupResult> {
   return invoke<ImportWithBackupResult>(
     importWithMappingCommands.activities,
-    filePathAndMappingArgs(filePath, mapping, options),
+    grantAndMappingArgs(grantId, mapping, options),
   );
 }
 
 export async function importActivitiesJsonWithMapping(
-  filePath: string,
+  grantId: string,
   mapping: ImportColumnMapping<ActivityImportTargetField>,
   options?: ImportOptions,
 ): Promise<ImportWithBackupResult> {
   return invoke<ImportWithBackupResult>(
     importJsonWithMappingCommands.activities,
-    filePathAndMappingArgs(filePath, mapping, options),
+    grantAndMappingArgs(grantId, mapping, options),
   );
 }
 
 export async function preflightActivitiesCsvImportWithMapping(
-  filePath: string,
+  grantId: string,
   mapping: ImportColumnMapping<ActivityImportTargetField>,
 ): Promise<ImportPreflightReport> {
   return invoke<ImportPreflightReport>(
     preflightWithMappingCommands.activities,
-    filePathAndMappingArgs(filePath, mapping),
+    grantAndMappingArgs(grantId, mapping),
   );
 }
 
 export async function preflightActivitiesJsonImportWithMapping(
-  filePath: string,
+  grantId: string,
   mapping: ImportColumnMapping<ActivityImportTargetField>,
 ): Promise<ImportPreflightReport> {
   return invoke<ImportPreflightReport>(
     preflightJsonWithMappingCommands.activities,
-    filePathAndMappingArgs(filePath, mapping),
+    grantAndMappingArgs(grantId, mapping),
   );
 }
 
 export async function importNotesCsv(
-  filePath: string,
+  grantId: string,
   options?: ImportOptions,
 ): Promise<ImportWithBackupResult> {
-  return invoke<ImportWithBackupResult>(importCommands.csv.notes, filePathArgs(filePath, options));
+  return invoke<ImportWithBackupResult>(importCommands.csv.notes, grantArgs(grantId, options));
 }
 
 export async function importNotesJson(
-  filePath: string,
+  grantId: string,
   options?: ImportOptions,
 ): Promise<ImportWithBackupResult> {
-  return invoke<ImportWithBackupResult>(importCommands.json.notes, filePathArgs(filePath, options));
+  return invoke<ImportWithBackupResult>(importCommands.json.notes, grantArgs(grantId, options));
 }
 
-export async function exportNotesCsv(filePath: string): Promise<number> {
-  return invoke<number>(exportCommands.csv.notes, filePathArgs(filePath));
+export async function exportNotesCsv(grantId: string): Promise<number> {
+  return invoke<number>(exportCommands.csv.notes, grantArgs(grantId));
 }
 
-export async function exportNotesJson(filePath: string): Promise<number> {
-  return invoke<number>(exportCommands.json.notes, filePathArgs(filePath));
+export async function exportNotesJson(grantId: string): Promise<number> {
+  return invoke<number>(exportCommands.json.notes, grantArgs(grantId));
 }
 
 export async function preflightNotesCsvImport(
-  filePath: string,
+  grantId: string,
 ): Promise<ImportPreflightReport> {
-  return invoke<ImportPreflightReport>(preflightCommands.notes, filePathArgs(filePath));
+  return invoke<ImportPreflightReport>(preflightCommands.notes, grantArgs(grantId));
 }
 
 export async function preflightNotesJsonImport(
-  filePath: string,
+  grantId: string,
 ): Promise<ImportPreflightReport> {
-  return invoke<ImportPreflightReport>(preflightJsonCommands.notes, filePathArgs(filePath));
+  return invoke<ImportPreflightReport>(preflightJsonCommands.notes, grantArgs(grantId));
 }
 
 export async function previewNotesJsonImport(
-  filePath: string,
+  grantId: string,
 ): Promise<JsonImportPreview> {
-  return invoke<JsonImportPreview>(previewJsonCommands.notes, filePathArgs(filePath));
+  return invoke<JsonImportPreview>(previewJsonCommands.notes, grantArgs(grantId));
 }
 
 export async function importNotesCsvWithMapping(
-  filePath: string,
+  grantId: string,
   mapping: ImportColumnMapping<NoteImportTargetField>,
   options?: ImportOptions,
 ): Promise<ImportWithBackupResult> {
   return invoke<ImportWithBackupResult>(
     importWithMappingCommands.notes,
-    filePathAndMappingArgs(filePath, mapping, options),
+    grantAndMappingArgs(grantId, mapping, options),
   );
 }
 
 export async function importNotesJsonWithMapping(
-  filePath: string,
+  grantId: string,
   mapping: ImportColumnMapping<NoteImportTargetField>,
   options?: ImportOptions,
 ): Promise<ImportWithBackupResult> {
   return invoke<ImportWithBackupResult>(
     importJsonWithMappingCommands.notes,
-    filePathAndMappingArgs(filePath, mapping, options),
+    grantAndMappingArgs(grantId, mapping, options),
   );
 }
 
 export async function preflightNotesCsvImportWithMapping(
-  filePath: string,
+  grantId: string,
   mapping: ImportColumnMapping<NoteImportTargetField>,
 ): Promise<ImportPreflightReport> {
   return invoke<ImportPreflightReport>(
     preflightWithMappingCommands.notes,
-    filePathAndMappingArgs(filePath, mapping),
+    grantAndMappingArgs(grantId, mapping),
   );
 }
 
 export async function preflightNotesJsonImportWithMapping(
-  filePath: string,
+  grantId: string,
   mapping: ImportColumnMapping<NoteImportTargetField>,
 ): Promise<ImportPreflightReport> {
   return invoke<ImportPreflightReport>(
     preflightJsonWithMappingCommands.notes,
-    filePathAndMappingArgs(filePath, mapping),
+    grantAndMappingArgs(grantId, mapping),
   );
 }
 
 export async function importTagDefinitionsCsv(
-  filePath: string,
+  grantId: string,
   options?: ImportOptions,
 ): Promise<ImportWithBackupResult> {
   return invoke<ImportWithBackupResult>(
     importCommands.csv.tag_definitions,
-    filePathArgs(filePath, options),
+    grantArgs(grantId, options),
   );
 }
 
 export async function importTagDefinitionsJson(
-  filePath: string,
+  grantId: string,
   options?: ImportOptions,
 ): Promise<ImportWithBackupResult> {
   return invoke<ImportWithBackupResult>(
     importCommands.json.tag_definitions,
-    filePathArgs(filePath, options),
+    grantArgs(grantId, options),
   );
 }
 
-export async function exportTagDefinitionsCsv(filePath: string): Promise<number> {
-  return invoke<number>(exportCommands.csv.tag_definitions, filePathArgs(filePath));
+export async function exportTagDefinitionsCsv(grantId: string): Promise<number> {
+  return invoke<number>(exportCommands.csv.tag_definitions, grantArgs(grantId));
 }
 
-export async function exportTagDefinitionsJson(filePath: string): Promise<number> {
-  return invoke<number>(exportCommands.json.tag_definitions, filePathArgs(filePath));
+export async function exportTagDefinitionsJson(grantId: string): Promise<number> {
+  return invoke<number>(exportCommands.json.tag_definitions, grantArgs(grantId));
 }
 
 export async function preflightTagDefinitionsCsvImport(
-  filePath: string,
+  grantId: string,
 ): Promise<ImportPreflightReport> {
   return invoke<ImportPreflightReport>(
     preflightCommands.tag_definitions,
-    filePathArgs(filePath),
+    grantArgs(grantId),
   );
 }
 
 export async function preflightTagDefinitionsJsonImport(
-  filePath: string,
+  grantId: string,
 ): Promise<ImportPreflightReport> {
   return invoke<ImportPreflightReport>(
     preflightJsonCommands.tag_definitions,
-    filePathArgs(filePath),
+    grantArgs(grantId),
   );
 }
 
 export async function previewTagDefinitionsJsonImport(
-  filePath: string,
+  grantId: string,
 ): Promise<JsonImportPreview> {
-  return invoke<JsonImportPreview>(previewJsonCommands.tag_definitions, filePathArgs(filePath));
+  return invoke<JsonImportPreview>(previewJsonCommands.tag_definitions, grantArgs(grantId));
 }
 
 export async function importTagDefinitionsCsvWithMapping(
-  filePath: string,
+  grantId: string,
   mapping: ImportColumnMapping<TagDefinitionImportTargetField>,
   options?: ImportOptions,
 ): Promise<ImportWithBackupResult> {
   return invoke<ImportWithBackupResult>(
     importWithMappingCommands.tag_definitions,
-    filePathAndMappingArgs(filePath, mapping, options),
+    grantAndMappingArgs(grantId, mapping, options),
   );
 }
 
 export async function importTagDefinitionsJsonWithMapping(
-  filePath: string,
+  grantId: string,
   mapping: ImportColumnMapping<TagDefinitionImportTargetField>,
   options?: ImportOptions,
 ): Promise<ImportWithBackupResult> {
   return invoke<ImportWithBackupResult>(
     importJsonWithMappingCommands.tag_definitions,
-    filePathAndMappingArgs(filePath, mapping, options),
+    grantAndMappingArgs(grantId, mapping, options),
   );
 }
 
 export async function preflightTagDefinitionsCsvImportWithMapping(
-  filePath: string,
+  grantId: string,
   mapping: ImportColumnMapping<TagDefinitionImportTargetField>,
 ): Promise<ImportPreflightReport> {
   return invoke<ImportPreflightReport>(
     preflightWithMappingCommands.tag_definitions,
-    filePathAndMappingArgs(filePath, mapping),
+    grantAndMappingArgs(grantId, mapping),
   );
 }
 
 export async function preflightTagDefinitionsJsonImportWithMapping(
-  filePath: string,
+  grantId: string,
   mapping: ImportColumnMapping<TagDefinitionImportTargetField>,
 ): Promise<ImportPreflightReport> {
   return invoke<ImportPreflightReport>(
     preflightJsonWithMappingCommands.tag_definitions,
-    filePathAndMappingArgs(filePath, mapping),
+    grantAndMappingArgs(grantId, mapping),
   );
 }
 
 export async function importCustomFieldDefinitionsCsv(
-  filePath: string,
+  grantId: string,
   options?: ImportOptions,
 ): Promise<ImportWithBackupResult> {
   return invoke<ImportWithBackupResult>(
     importCommands.csv.custom_field_definitions,
-    filePathArgs(filePath, options),
+    grantArgs(grantId, options),
   );
 }
 
 export async function importCustomFieldDefinitionsJson(
-  filePath: string,
+  grantId: string,
   options?: ImportOptions,
 ): Promise<ImportWithBackupResult> {
   return invoke<ImportWithBackupResult>(
     importCommands.json.custom_field_definitions,
-    filePathArgs(filePath, options),
+    grantArgs(grantId, options),
   );
 }
 
-export async function exportCustomFieldDefinitionsCsv(filePath: string): Promise<number> {
-  return invoke<number>(exportCommands.csv.custom_field_definitions, filePathArgs(filePath));
+export async function exportCustomFieldDefinitionsCsv(grantId: string): Promise<number> {
+  return invoke<number>(exportCommands.csv.custom_field_definitions, grantArgs(grantId));
 }
 
-export async function exportCustomFieldDefinitionsJson(filePath: string): Promise<number> {
-  return invoke<number>(exportCommands.json.custom_field_definitions, filePathArgs(filePath));
+export async function exportCustomFieldDefinitionsJson(grantId: string): Promise<number> {
+  return invoke<number>(exportCommands.json.custom_field_definitions, grantArgs(grantId));
 }
 
 export async function preflightCustomFieldDefinitionsCsvImport(
-  filePath: string,
+  grantId: string,
 ): Promise<ImportPreflightReport> {
   return invoke<ImportPreflightReport>(
     preflightCommands.custom_field_definitions,
-    filePathArgs(filePath),
+    grantArgs(grantId),
   );
 }
 
 export async function preflightCustomFieldDefinitionsJsonImport(
-  filePath: string,
+  grantId: string,
 ): Promise<ImportPreflightReport> {
   return invoke<ImportPreflightReport>(
     preflightJsonCommands.custom_field_definitions,
-    filePathArgs(filePath),
+    grantArgs(grantId),
   );
 }
 
 export async function previewCustomFieldDefinitionsJsonImport(
-  filePath: string,
+  grantId: string,
 ): Promise<JsonImportPreview> {
   return invoke<JsonImportPreview>(
     previewJsonCommands.custom_field_definitions,
-    filePathArgs(filePath),
+    grantArgs(grantId),
   );
 }
 
 export async function importCustomFieldDefinitionsCsvWithMapping(
-  filePath: string,
+  grantId: string,
   mapping: ImportColumnMapping<CustomFieldDefinitionImportTargetField>,
   options?: ImportOptions,
 ): Promise<ImportWithBackupResult> {
   return invoke<ImportWithBackupResult>(
     importWithMappingCommands.custom_field_definitions,
-    filePathAndMappingArgs(filePath, mapping, options),
+    grantAndMappingArgs(grantId, mapping, options),
   );
 }
 
 export async function importCustomFieldDefinitionsJsonWithMapping(
-  filePath: string,
+  grantId: string,
   mapping: ImportColumnMapping<CustomFieldDefinitionImportTargetField>,
   options?: ImportOptions,
 ): Promise<ImportWithBackupResult> {
   return invoke<ImportWithBackupResult>(
     importJsonWithMappingCommands.custom_field_definitions,
-    filePathAndMappingArgs(filePath, mapping, options),
+    grantAndMappingArgs(grantId, mapping, options),
   );
 }
 
 export async function preflightCustomFieldDefinitionsCsvImportWithMapping(
-  filePath: string,
+  grantId: string,
   mapping: ImportColumnMapping<CustomFieldDefinitionImportTargetField>,
 ): Promise<ImportPreflightReport> {
   return invoke<ImportPreflightReport>(
     preflightWithMappingCommands.custom_field_definitions,
-    filePathAndMappingArgs(filePath, mapping),
+    grantAndMappingArgs(grantId, mapping),
   );
 }
 
 export async function preflightCustomFieldDefinitionsJsonImportWithMapping(
-  filePath: string,
+  grantId: string,
   mapping: ImportColumnMapping<CustomFieldDefinitionImportTargetField>,
 ): Promise<ImportPreflightReport> {
   return invoke<ImportPreflightReport>(
     preflightJsonWithMappingCommands.custom_field_definitions,
-    filePathAndMappingArgs(filePath, mapping),
+    grantAndMappingArgs(grantId, mapping),
   );
 }
 
 export async function importTagLinksCsv(
-  filePath: string,
+  grantId: string,
   options?: ImportOptions,
 ): Promise<ImportWithBackupResult> {
   return invoke<ImportWithBackupResult>(
     importCommands.csv.tag_links,
-    filePathArgs(filePath, options),
+    grantArgs(grantId, options),
   );
 }
 
 export async function importTagLinksJson(
-  filePath: string,
+  grantId: string,
   options?: ImportOptions,
 ): Promise<ImportWithBackupResult> {
   return invoke<ImportWithBackupResult>(
     importCommands.json.tag_links,
-    filePathArgs(filePath, options),
+    grantArgs(grantId, options),
   );
 }
 
-export async function exportTagLinksCsv(filePath: string): Promise<number> {
-  return invoke<number>(exportCommands.csv.tag_links, filePathArgs(filePath));
+export async function exportTagLinksCsv(grantId: string): Promise<number> {
+  return invoke<number>(exportCommands.csv.tag_links, grantArgs(grantId));
 }
 
-export async function exportTagLinksJson(filePath: string): Promise<number> {
-  return invoke<number>(exportCommands.json.tag_links, filePathArgs(filePath));
+export async function exportTagLinksJson(grantId: string): Promise<number> {
+  return invoke<number>(exportCommands.json.tag_links, grantArgs(grantId));
 }
 
 export async function preflightTagLinksCsvImport(
-  filePath: string,
+  grantId: string,
 ): Promise<ImportPreflightReport> {
-  return invoke<ImportPreflightReport>(preflightCommands.tag_links, filePathArgs(filePath));
+  return invoke<ImportPreflightReport>(preflightCommands.tag_links, grantArgs(grantId));
 }
 
 export async function preflightTagLinksJsonImport(
-  filePath: string,
+  grantId: string,
 ): Promise<ImportPreflightReport> {
-  return invoke<ImportPreflightReport>(preflightJsonCommands.tag_links, filePathArgs(filePath));
+  return invoke<ImportPreflightReport>(preflightJsonCommands.tag_links, grantArgs(grantId));
 }
 
-export async function previewTagLinksJsonImport(filePath: string): Promise<JsonImportPreview> {
-  return invoke<JsonImportPreview>(previewJsonCommands.tag_links, filePathArgs(filePath));
+export async function previewTagLinksJsonImport(grantId: string): Promise<JsonImportPreview> {
+  return invoke<JsonImportPreview>(previewJsonCommands.tag_links, grantArgs(grantId));
 }
 
 export async function importTagLinksCsvWithMapping(
-  filePath: string,
+  grantId: string,
   mapping: ImportColumnMapping<TagLinkImportTargetField>,
   options?: ImportOptions,
 ): Promise<ImportWithBackupResult> {
   return invoke<ImportWithBackupResult>(
     importWithMappingCommands.tag_links,
-    filePathAndMappingArgs(filePath, mapping, options),
+    grantAndMappingArgs(grantId, mapping, options),
   );
 }
 
 export async function importTagLinksJsonWithMapping(
-  filePath: string,
+  grantId: string,
   mapping: ImportColumnMapping<TagLinkImportTargetField>,
   options?: ImportOptions,
 ): Promise<ImportWithBackupResult> {
   return invoke<ImportWithBackupResult>(
     importJsonWithMappingCommands.tag_links,
-    filePathAndMappingArgs(filePath, mapping, options),
+    grantAndMappingArgs(grantId, mapping, options),
   );
 }
 
 export async function preflightTagLinksCsvImportWithMapping(
-  filePath: string,
+  grantId: string,
   mapping: ImportColumnMapping<TagLinkImportTargetField>,
 ): Promise<ImportPreflightReport> {
   return invoke<ImportPreflightReport>(
     preflightWithMappingCommands.tag_links,
-    filePathAndMappingArgs(filePath, mapping),
+    grantAndMappingArgs(grantId, mapping),
   );
 }
 
 export async function preflightTagLinksJsonImportWithMapping(
-  filePath: string,
+  grantId: string,
   mapping: ImportColumnMapping<TagLinkImportTargetField>,
 ): Promise<ImportPreflightReport> {
   return invoke<ImportPreflightReport>(
     preflightJsonWithMappingCommands.tag_links,
-    filePathAndMappingArgs(filePath, mapping),
+    grantAndMappingArgs(grantId, mapping),
   );
 }
 
 export async function importOrganizationsCsv(
-  filePath: string,
+  grantId: string,
   options?: ImportOptions,
 ): Promise<ImportWithBackupResult> {
-  return invoke<ImportWithBackupResult>(importCommands.csv.organizations, filePathArgs(filePath, options));
+  return invoke<ImportWithBackupResult>(importCommands.csv.organizations, grantArgs(grantId, options));
 }
 
 export async function importOrganizationsJson(
-  filePath: string,
+  grantId: string,
   options?: ImportOptions,
 ): Promise<ImportWithBackupResult> {
-  return invoke<ImportWithBackupResult>(importCommands.json.organizations, filePathArgs(filePath, options));
+  return invoke<ImportWithBackupResult>(importCommands.json.organizations, grantArgs(grantId, options));
 }
 
-export async function exportOrganizationsCsv(filePath: string): Promise<number> {
-  return invoke<number>(exportCommands.csv.organizations, filePathArgs(filePath));
+export async function exportOrganizationsCsv(grantId: string): Promise<number> {
+  return invoke<number>(exportCommands.csv.organizations, grantArgs(grantId));
 }
 
-export async function exportOrganizationsJson(filePath: string): Promise<number> {
-  return invoke<number>(exportCommands.json.organizations, filePathArgs(filePath));
+export async function exportOrganizationsJson(grantId: string): Promise<number> {
+  return invoke<number>(exportCommands.json.organizations, grantArgs(grantId));
 }
 
 export async function preflightOrganizationsCsvImport(
-  filePath: string,
+  grantId: string,
 ): Promise<ImportPreflightReport> {
-  return invoke<ImportPreflightReport>(preflightCommands.organizations, filePathArgs(filePath));
+  return invoke<ImportPreflightReport>(preflightCommands.organizations, grantArgs(grantId));
 }
 
 export async function preflightOrganizationsJsonImport(
-  filePath: string,
+  grantId: string,
 ): Promise<ImportPreflightReport> {
-  return invoke<ImportPreflightReport>(preflightJsonCommands.organizations, filePathArgs(filePath));
+  return invoke<ImportPreflightReport>(preflightJsonCommands.organizations, grantArgs(grantId));
 }
 
 export async function previewOrganizationsJsonImport(
-  filePath: string,
+  grantId: string,
 ): Promise<JsonImportPreview> {
-  return invoke<JsonImportPreview>(previewJsonCommands.organizations, filePathArgs(filePath));
+  return invoke<JsonImportPreview>(previewJsonCommands.organizations, grantArgs(grantId));
 }
 
 export async function importOrganizationsCsvWithMapping(
-  filePath: string,
+  grantId: string,
   mapping: ImportColumnMapping<OrganizationImportTargetField>,
   options?: ImportOptions,
 ): Promise<ImportWithBackupResult> {
   return invoke<ImportWithBackupResult>(
     importWithMappingCommands.organizations,
-    filePathAndMappingArgs(filePath, mapping, options),
+    grantAndMappingArgs(grantId, mapping, options),
   );
 }
 
 export async function importOrganizationsJsonWithMapping(
-  filePath: string,
+  grantId: string,
   mapping: ImportColumnMapping<OrganizationImportTargetField>,
   options?: ImportOptions,
 ): Promise<ImportWithBackupResult> {
   return invoke<ImportWithBackupResult>(
     importJsonWithMappingCommands.organizations,
-    filePathAndMappingArgs(filePath, mapping, options),
+    grantAndMappingArgs(grantId, mapping, options),
   );
 }
 
 export async function preflightOrganizationsCsvImportWithMapping(
-  filePath: string,
+  grantId: string,
   mapping: ImportColumnMapping<OrganizationImportTargetField>,
 ): Promise<ImportPreflightReport> {
   return invoke<ImportPreflightReport>(
     preflightWithMappingCommands.organizations,
-    filePathAndMappingArgs(filePath, mapping),
+    grantAndMappingArgs(grantId, mapping),
   );
 }
 
 export async function preflightOrganizationsJsonImportWithMapping(
-  filePath: string,
+  grantId: string,
   mapping: ImportColumnMapping<OrganizationImportTargetField>,
 ): Promise<ImportPreflightReport> {
   return invoke<ImportPreflightReport>(
     preflightJsonWithMappingCommands.organizations,
-    filePathAndMappingArgs(filePath, mapping),
+    grantAndMappingArgs(grantId, mapping),
   );
 }
 
 export async function importCsv(
   entity: ImportExportEntity,
-  filePath: string,
+  grantId: string,
   options?: ImportOptions,
 ): Promise<ImportWithBackupResult> {
   return invoke<ImportWithBackupResult>(
     importCommands.csv[entity],
-    filePathArgs(filePath, options),
+    grantArgs(grantId, options),
   );
 }
 
 export async function importJson(
   entity: ImportExportEntity,
-  filePath: string,
+  grantId: string,
   options?: ImportOptions,
 ): Promise<ImportWithBackupResult> {
   return invoke<ImportWithBackupResult>(
     importCommands.json[entity],
-    filePathArgs(filePath, options),
+    grantArgs(grantId, options),
   );
 }
 
 export async function importData(
   entity: ImportExportEntity,
   format: ImportFormat,
-  filePath: string,
+  grantId: string,
   options?: ImportOptions,
 ): Promise<ImportWithBackupResult> {
   return invoke<ImportWithBackupResult>(
     importCommands[format][entity],
-    filePathArgs(filePath, options),
+    grantArgs(grantId, options),
   );
 }
 
-export async function exportAuditLogCsv(filePath: string): Promise<number> {
-  return invoke<number>(exportCommands.csv.audit_log, filePathArgs(filePath));
+export async function exportAuditLogCsv(grantId: string): Promise<number> {
+  return invoke<number>(exportCommands.csv.audit_log, grantArgs(grantId));
 }
 
-export async function exportAuditLogJson(filePath: string): Promise<number> {
-  return invoke<number>(exportCommands.json.audit_log, filePathArgs(filePath));
+export async function exportAuditLogJson(grantId: string): Promise<number> {
+  return invoke<number>(exportCommands.json.audit_log, grantArgs(grantId));
 }
 
-export async function exportProposedActionsCsv(filePath: string): Promise<number> {
-  return invoke<number>(exportCommands.csv.proposed_actions, filePathArgs(filePath));
+export async function exportProposedActionsCsv(grantId: string): Promise<number> {
+  return invoke<number>(exportCommands.csv.proposed_actions, grantArgs(grantId));
 }
 
-export async function exportProposedActionsJson(filePath: string): Promise<number> {
-  return invoke<number>(exportCommands.json.proposed_actions, filePathArgs(filePath));
+export async function exportProposedActionsJson(grantId: string): Promise<number> {
+  return invoke<number>(exportCommands.json.proposed_actions, grantArgs(grantId));
 }
 
-export async function exportExternalClientsCsv(filePath: string): Promise<number> {
-  return invoke<number>(exportCommands.csv.external_clients, filePathArgs(filePath));
+export async function exportExternalClientsCsv(grantId: string): Promise<number> {
+  return invoke<number>(exportCommands.csv.external_clients, grantArgs(grantId));
 }
 
-export async function exportExternalClientsJson(filePath: string): Promise<number> {
-  return invoke<number>(exportCommands.json.external_clients, filePathArgs(filePath));
+export async function exportExternalClientsJson(grantId: string): Promise<number> {
+  return invoke<number>(exportCommands.json.external_clients, grantArgs(grantId));
 }
 
-export async function exportExternalClientPermissionsCsv(filePath: string): Promise<number> {
-  return invoke<number>(exportCommands.csv.external_client_permissions, filePathArgs(filePath));
+export async function exportExternalClientPermissionsCsv(grantId: string): Promise<number> {
+  return invoke<number>(exportCommands.csv.external_client_permissions, grantArgs(grantId));
 }
 
-export async function exportExternalClientPermissionsJson(filePath: string): Promise<number> {
-  return invoke<number>(exportCommands.json.external_client_permissions, filePathArgs(filePath));
+export async function exportExternalClientPermissionsJson(grantId: string): Promise<number> {
+  return invoke<number>(exportCommands.json.external_client_permissions, grantArgs(grantId));
 }
 
-export async function exportCsv(entity: ExportEntity, filePath: string): Promise<number> {
-  return invoke<number>(exportCommands.csv[entity], filePathArgs(filePath));
+export async function exportCsv(entity: ExportEntity, grantId: string): Promise<number> {
+  return invoke<number>(exportCommands.csv[entity], grantArgs(grantId));
 }
 
-export async function exportJson(entity: ExportEntity, filePath: string): Promise<number> {
-  return invoke<number>(exportCommands.json[entity], filePathArgs(filePath));
+export async function exportJson(entity: ExportEntity, grantId: string): Promise<number> {
+  return invoke<number>(exportCommands.json[entity], grantArgs(grantId));
 }
 
 export async function exportData(
   entity: ExportEntity,
   format: ExportFormat,
-  filePath: string,
+  grantId: string,
 ): Promise<number> {
-  return invoke<number>(exportCommands[format][entity], filePathArgs(filePath));
+  return invoke<number>(exportCommands[format][entity], grantArgs(grantId));
 }
 
 export async function preflightCsv(
   entity: ImportPreflightEntity,
-  filePath: string,
+  grantId: string,
 ): Promise<ImportPreflightReport> {
-  return invoke<ImportPreflightReport>(preflightCommands[entity], filePathArgs(filePath));
+  return invoke<ImportPreflightReport>(preflightCommands[entity], grantArgs(grantId));
 }
 
 export async function preflightJson(
   entity: ImportPreflightEntity,
-  filePath: string,
+  grantId: string,
 ): Promise<ImportPreflightReport> {
-  return invoke<ImportPreflightReport>(preflightJsonCommands[entity], filePathArgs(filePath));
+  return invoke<ImportPreflightReport>(preflightJsonCommands[entity], grantArgs(grantId));
 }
 
 export async function previewJson(
   entity: ImportPreflightEntity,
-  filePath: string,
+  grantId: string,
 ): Promise<JsonImportPreview> {
-  return invoke<JsonImportPreview>(previewJsonCommands[entity], filePathArgs(filePath));
+  return invoke<JsonImportPreview>(previewJsonCommands[entity], grantArgs(grantId));
 }
 
 export async function importCsvWithMapping(
   entity: ImportPreflightEntity,
-  filePath: string,
+  grantId: string,
   mapping: ImportColumnMapping,
   options?: ImportOptions,
 ): Promise<ImportWithBackupResult> {
   return invoke<ImportWithBackupResult>(
     importWithMappingCommands[entity],
-    filePathAndMappingArgs(filePath, mapping, options),
+    grantAndMappingArgs(grantId, mapping, options),
   );
 }
 
 export async function importJsonWithMapping(
   entity: ImportPreflightEntity,
-  filePath: string,
+  grantId: string,
   mapping: ImportColumnMapping,
   options?: ImportOptions,
 ): Promise<ImportWithBackupResult> {
   return invoke<ImportWithBackupResult>(
     importJsonWithMappingCommands[entity],
-    filePathAndMappingArgs(filePath, mapping, options),
+    grantAndMappingArgs(grantId, mapping, options),
   );
 }
 
 export async function preflightCsvWithMapping(
   entity: ImportPreflightEntity,
-  filePath: string,
+  grantId: string,
   mapping: ImportColumnMapping,
 ): Promise<ImportPreflightReport> {
   return invoke<ImportPreflightReport>(
     preflightWithMappingCommands[entity],
-    filePathAndMappingArgs(filePath, mapping),
+    grantAndMappingArgs(grantId, mapping),
   );
 }
 
 export async function preflightJsonWithMapping(
   entity: ImportPreflightEntity,
-  filePath: string,
+  grantId: string,
   mapping: ImportColumnMapping,
 ): Promise<ImportPreflightReport> {
   return invoke<ImportPreflightReport>(
     preflightJsonWithMappingCommands[entity],
-    filePathAndMappingArgs(filePath, mapping),
+    grantAndMappingArgs(grantId, mapping),
   );
 }

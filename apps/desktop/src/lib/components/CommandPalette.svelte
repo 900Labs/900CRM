@@ -6,7 +6,8 @@
   import { t } from '$lib/i18n';
   import { globalSearch } from '$lib/api/search';
   import { WORKSPACE_NAV_SHORTCUTS } from '$lib/utils/keyboard';
-  import { mapGlobalSearchResultToSearchResult } from '$lib/utils/searchResults';
+  import { keyboardOverlayFocus } from '$lib/utils/keyboardOverlayFocus';
+  import { mapGlobalSearchResultToSearchResult, searchResultHref } from '$lib/utils/searchResults';
   import type { SearchResult } from '$lib/stores/ui';
   import { navigateHash } from '$lib/utils/hashRouter';
 
@@ -21,10 +22,11 @@
   } = $props();
 
   let query = $state('');
-  let results = $state<SearchResult[]>([]);
-  let searching = $state(false);
-  let inputEl = $state<HTMLInputElement | undefined>(undefined);
-  let requestId = 0;
+  let completedSearch = $state<{ query: string; results: SearchResult[] } | null>(null);
+  let navigating = false;
+
+  const needle = $derived(query.trim());
+  const recordResults = $derived(completedSearch?.query === needle ? completedSearch.results : null);
 
   const routes = $derived(
     WORKSPACE_NAV_SHORTCUTS.map((item) => ({
@@ -35,11 +37,8 @@
   );
 
   const filteredRoutes = $derived.by(() => {
-    const needle = query.trim().toLowerCase();
-    if (!needle) {
-      return routes;
-    }
-    return routes.filter((route) => route.label.toLowerCase().includes(needle));
+    const lowerNeedle = needle.toLowerCase();
+    return routes.filter((route) => route.label.toLowerCase().includes(lowerNeedle));
   });
 
   function routeLabel(href: string): string {
@@ -63,72 +62,85 @@
     }
   }
 
-  function recordHref(result: SearchResult): string {
-    if (result.type === 'contact') return `/contacts/${result.id}`;
-    if (result.type === 'organization') return `/organizations/${result.id}`;
-    if (result.type === 'deal') return `/deals/${result.id}`;
-    return '/activities';
-  }
-
   function go(href: string) {
-    onnavigate?.(href);
-    navigateHash(href);
-    onclose?.();
-  }
-
-  $effect(() => {
-    if (!open) {
-      return;
-    }
-
-    query = '';
-    results = [];
-    searching = false;
-    const frame = requestAnimationFrame(() => inputEl?.focus());
-    return () => cancelAnimationFrame(frame);
-  });
-
-  $effect(() => {
-    if (!open) {
-      return;
-    }
-
-    const needle = query.trim();
-    if (needle.length < 2) {
-      results = [];
-      searching = false;
-      return;
-    }
-
-    const id = ++requestId;
-    searching = true;
-    const timer = setTimeout(() => {
-      void (async () => {
-        try {
-          const found = await globalSearch(needle, 8);
-          if (id !== requestId) return;
-          results = found.map(mapGlobalSearchResultToSearchResult);
-        } catch {
-          if (id !== requestId) return;
-          results = [];
-        } finally {
-          if (id === requestId) {
-            searching = false;
-          }
-        }
-      })();
-    }, 200);
-
-    return () => clearTimeout(timer);
-  });
-
-  function handleKeyDown(event: KeyboardEvent) {
-    if (event.key === 'Escape') {
-      event.preventDefault();
+    if (onnavigate) {
+      navigating = true;
+      onnavigate(href);
+    } else {
+      navigateHash(href);
       onclose?.();
     }
   }
+
+  $effect(() => {
+    if (open) {
+      navigating = false;
+      query = '';
+    }
+  });
+
+  $effect(() => {
+    completedSearch = null;
+    if (!open || needle.length < 2) return;
+
+    const searchQuery = needle;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      let results: SearchResult[] = [];
+      try {
+        const found = await globalSearch(searchQuery, 8);
+        results = found.map(mapGlobalSearchResultToSearchResult);
+      } catch {
+        // A failed search leaves the palette's workspace routes available.
+      }
+      if (!cancelled && open && needle === searchQuery) {
+        completedSearch = { query: searchQuery, results };
+      }
+    }, 200);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  });
+
+  function handleKeyDown(event: KeyboardEvent & { currentTarget: HTMLDivElement }) {
+    if (event.isComposing || event.defaultPrevented) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      onclose?.();
+      return;
+    }
+    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+
+    const fromInput = event.target instanceof HTMLInputElement;
+    const arrow = event.key === 'ArrowDown' || event.key === 'ArrowUp';
+    if (!arrow && !(event.key === 'Enter' && fromInput)) return;
+
+    const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('.palette-item'));
+    if (!items.length) return;
+
+    event.preventDefault();
+    if (event.key === 'Enter') {
+      items[0].click();
+    } else {
+      const current = items.findIndex((item) => item === event.target);
+      const direction = event.key === 'ArrowDown' ? 1 : -1;
+      const start = direction === 1 ? 0 : items.length - 1;
+      const next = current === -1 ? start : (current + direction + items.length) % items.length;
+      items[next].focus();
+    }
+  }
 </script>
+
+{#snippet resultLabel(result: SearchResult)}
+  <span>
+    <strong><bdi>{result.title}</bdi></strong>
+    {#if result.subtitle}
+      <bdi class="palette-sub">{result.subtitle}</bdi>
+    {/if}
+  </span>
+{/snippet}
 
 {#if open}
   <div
@@ -143,12 +155,13 @@
       aria-modal="true"
       aria-labelledby="command-palette-title"
       data-testid="command-palette"
+      tabindex="-1"
+      use:keyboardOverlayFocus={() => !navigating}
     >
       <h2 id="command-palette-title" class="palette-title">{t('commandPalette.title')}</h2>
       <input
         id="command-palette-input"
         class="input palette-input"
-        bind:this={inputEl}
         bind:value={query}
         type="search"
         placeholder={t('commandPalette.placeholder')}
@@ -169,24 +182,24 @@
         {/each}
       </ul>
 
-      {#if query.trim().length >= 2}
+      {#if needle.length >= 2}
         <p class="palette-section">{t('commandPalette.records')}</p>
-        {#if searching}
+        {#if recordResults === null}
           <p class="palette-empty">{t('common.loading')}</p>
-        {:else if results.length === 0}
+        {:else if recordResults.length === 0}
           <p class="palette-empty">{t('commandPalette.noResults')}</p>
         {:else}
           <ul class="palette-list">
-            {#each results as result (`${result.type}:${result.id}`)}
+            {#each recordResults as result (`${result.type}:${result.id}`)}
+              {@const href = searchResultHref(result)}
               <li>
-                <button class="palette-item" type="button" onclick={() => go(recordHref(result))}>
-                  <span>
-                    <strong>{result.title}</strong>
-                    {#if result.subtitle}
-                      <span class="palette-sub">{result.subtitle}</span>
-                    {/if}
-                  </span>
-                </button>
+                {#if href}
+                  <button class="palette-item" type="button" onclick={() => go(href)}>
+                    {@render resultLabel(result)}
+                  </button>
+                {:else}
+                  <div class="palette-result">{@render resultLabel(result)}</div>
+                {/if}
               </li>
             {/each}
           </ul>
@@ -204,20 +217,26 @@
     display: flex;
     align-items: flex-start;
     justify-content: center;
-    padding: 12vh var(--space-6) 0;
-    background: color-mix(in srgb, var(--text-primary) 28%, transparent);
+    padding: 12vh var(--space-6) var(--space-6);
+    background: var(--surface-overlay);
   }
 
   .palette {
     width: min(520px, 100%);
+    max-height: calc(88vh - var(--space-6));
+    overflow-y: auto;
     background: var(--surface-app);
     border: var(--border-width) solid var(--border-default);
     border-radius: var(--radius-lg);
-    box-shadow: 0 12px 40px color-mix(in srgb, var(--text-primary) 18%, transparent);
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.18);
     padding: var(--space-4);
     display: flex;
     flex-direction: column;
     gap: var(--space-3);
+  }
+
+  .palette > * {
+    flex-shrink: 0;
   }
 
   .palette-title {
@@ -249,7 +268,8 @@
     overflow-y: auto;
   }
 
-  .palette-item {
+  .palette-item,
+  .palette-result {
     width: 100%;
     display: flex;
     align-items: center;
@@ -262,12 +282,17 @@
     color: var(--text-primary);
     font: inherit;
     text-align: start;
+    overflow-wrap: anywhere;
+  }
+
+  .palette-item {
     cursor: pointer;
   }
 
   .palette-item:hover,
   .palette-item:focus-visible {
     background: var(--surface-active);
+    outline-offset: -2px;
   }
 
   .palette-sub {

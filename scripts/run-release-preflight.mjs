@@ -1,12 +1,35 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const releaseVersion = JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf8')).version;
 const npmCommand = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 
 const steps = [
+  {
+    label: 'Check the release version across app manifests',
+    command: process.execPath,
+    args: ['scripts/generate-release-manifest.mjs', '--check-release-version', '--release-version', releaseVersion]
+  },
+  {
+    label: 'Test release integrity, signing and updater verification',
+    command: process.execPath,
+    args: ['--test', 'scripts/release-artifacts.test.mjs', 'scripts/release-updater.test.mjs', 'scripts/release-signed.test.mjs',
+      'scripts/verify-public-release-guardrails.test.mjs']
+  },
+  {
+    label: 'Check contributor links, templates and documented npm scripts',
+    command: process.execPath,
+    args: ['scripts/check-doc-references.mjs']
+  },
+  {
+    label: 'Read the database version for release smoke checks',
+    command: process.execPath,
+    args: ['scripts/ci/schema-version.mjs']
+  },
   {
     label: 'Generate sample release notes',
     command: npmCommand,
@@ -33,6 +56,11 @@ const steps = [
     args: ['run', 'lint']
   },
   {
+    label: 'Verify language keys and placeholders',
+    command: process.execPath,
+    args: ['scripts/locale-review.mjs']
+  },
+  {
     label: 'Check frontend types',
     command: npmCommand,
     args: ['run', 'check']
@@ -48,9 +76,20 @@ const steps = [
     args: ['run', 'build']
   },
   {
+    label: 'Measure Day, Contacts and Pipeline at 4x and 6x CPU slowdown against the production build',
+    command: npmCommand,
+    args: ['run', 'test:low-resource:built']
+  },
+  {
     label: 'Browser smoke test',
     command: npmCommand,
     args: ['run', 'test:e2e']
+  },
+  {
+    label: 'Exercise opt-in updates with simulated desktop commands',
+    command: npmCommand,
+    args: ['run', 'test:e2e', '--', 'updater.smoke.spec.ts'],
+    env: { VITE_900CRM_SIGNED_UPDATES: '1' }
   },
   {
     label: 'Check Rust formatting',
@@ -60,22 +99,22 @@ const steps = [
   {
     label: 'Lint Rust',
     command: 'cargo',
-    args: ['clippy', '--workspace', '--', '-D', 'warnings']
+    args: ['clippy', '--locked', '--workspace', '--', '-D', 'warnings']
   },
   {
     label: 'Check Rust workspace',
     command: 'cargo',
-    args: ['check', '--workspace']
+    args: ['check', '--locked', '--workspace']
   },
   {
     label: 'Test Rust workspace',
     command: 'cargo',
-    args: ['test', '--workspace']
+    args: ['test', '--locked', '--workspace']
   }
 ];
 
 console.log('Running local release preflight source gates.');
-console.log('This command does not install system packages, install Playwright browsers, build installers, sign, notarize, tag, publish, or prove platform installability.');
+console.log('Signing tests use disposable keys and sample files. Preflight does not build or sign installers, publish releases, or prove platform installability.');
 
 for (const [index, step] of steps.entries()) {
   const commandText = [step.command, ...step.args].join(' ');
@@ -84,7 +123,7 @@ for (const [index, step] of steps.entries()) {
 
   const result = spawnSync(step.command, step.args, {
     cwd: repoRoot,
-    env: process.env,
+    env: { ...process.env, CRM_PREFLIGHT: '1', VITE_900CRM_SIGNED_UPDATES: '0', ...step.env },
     stdio: 'inherit'
   });
 

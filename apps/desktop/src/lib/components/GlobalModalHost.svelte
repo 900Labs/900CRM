@@ -10,7 +10,8 @@
   import { DEAL_STAGES } from '$lib/api/deals';
   import type { Deal, DealStage } from '$lib/api/deals';
   import type { Contact, ContactLifecycle } from '$lib/api/contacts';
-  import { ACTIVITY_TYPES, type ActivityType } from '$lib/api/activities';
+  import { ACTIVITY_TYPES, type ActivityType, type RecurrenceFrequency } from '$lib/api/activities';
+  import { lastRecurrenceDate } from '$lib/utils/recurrence';
   import { combineDueDateAndTime, splitDueDateAndTime } from '$lib/utils/activityDue';
   import type { Organization } from '$lib/api/organizations';
   import { normalizeCurrencyCode } from '$lib/utils/currency';
@@ -18,10 +19,7 @@
     contactDisplayName,
     loadDealRelationshipLookups,
   } from '$lib/utils/dealRelationships';
-  import {
-    addSelectedActivityLinks,
-    loadActivityRelationshipLookups,
-  } from '$lib/utils/activityRelationships';
+  import { loadActivityRelationshipLookups } from '$lib/utils/activityRelationships';
   import {
     listCustomFieldDefinitions,
     setCustomFieldValue,
@@ -60,6 +58,9 @@
   let activityType = $state<ActivityType>('task');
   let activityDueDate = $state('');
   let activityDueTime = $state('');
+  let recurrenceFrequency = $state<'' | RecurrenceFrequency>('');
+  let recurrenceCount = $state(2);
+  const recurrenceLast = $derived(recurrenceFrequency ? lastRecurrenceDate(activityDueDate, recurrenceFrequency, recurrenceCount) : null);
   let activityNotes = $state('');
   let activityContactId = $state('');
   let activityOrganizationId = $state('');
@@ -213,6 +214,8 @@
     const dueParts = splitDueDateAndTime(modalDataString('dueDate'));
     activityDueDate = dueParts.date;
     activityDueTime = dueParts.time;
+    recurrenceFrequency = '';
+    recurrenceCount = 2;
     activityNotes = modalDataString('notes');
     activityContactId = modalDataString('contactId');
     activityOrganizationId = modalDataString('organizationId');
@@ -375,7 +378,6 @@
         lifecycle: contactType === 'person' ? contactLifecycle : 'customer',
         tags: [],
         notes: null,
-        website: null,
         address: null,
         owner: contactOwner.trim() || null,
       });
@@ -436,29 +438,36 @@
       return;
     }
 
+    if (recurrenceFrequency && !recurrenceLast) {
+      uiStore.toastError(t('recurrence.invalid'));
+      return;
+    }
+
     isSavingActivity = true;
     try {
-      const activity = await activityStore.createActivity({
+      const payload = {
         subject: activitySubject.trim(),
         type: activityType,
-        dueDate: combineDueDateAndTime(activityDueDate, activityDueTime),
+        dueDate: recurrenceFrequency ? `${activityDueDate}${activityDueTime ? `T${activityDueTime}` : ''}` : combineDueDateAndTime(activityDueDate, activityDueTime),
         notes: activityNotes.trim() || null,
         contactId: activityContactId || null,
         dealId: activityDealId || null,
-      });
-      uiStore.closeModal();
-      await addSelectedActivityLinks(activity.id, {
-        contactId: activityContactId || null,
         organizationId: activityOrganizationId || null,
-        dealId: activityDealId || null,
-      });
-      activityStore.notifyRelationshipLinksChanged();
-      try {
-        await persistCustomFields(activity.id, activityCustomFieldValues);
-      } catch (cfErr) {
-        console.error('[GlobalModalHost] Failed to save activity custom fields:', cfErr);
-        uiStore.toastError(t('activities.customFieldsSaveFailed'));
+      };
+      const activities = recurrenceFrequency
+        ? await activityStore.createActivitySeries({ ...payload, dueDate: payload.dueDate!, frequency: recurrenceFrequency, count: recurrenceCount })
+        : [await activityStore.createActivity(payload)];
+      uiStore.closeModal();
+      let customFieldsFailed = false;
+      for (const activity of activities) {
+        try {
+          await persistCustomFields(activity.id, activityCustomFieldValues);
+        } catch (cfErr) {
+          customFieldsFailed = true;
+          console.error('[GlobalModalHost] Failed to save activity custom fields:', cfErr);
+        }
       }
+      if (customFieldsFailed) uiStore.toastError(t('activities.customFieldsSaveFailed'));
     } catch (err) {
       console.error('[GlobalModalHost] Failed to create activity:', err);
       uiStore.toastError(t('errors.saveFailed'));
@@ -482,11 +491,11 @@
         </div>
         <div class="form-group">
           <label class="form-label" for="modal-contact-email">{t('contacts.email')}</label>
-          <input id="modal-contact-email" class="input" type="email" bind:value={contactEmail} />
+          <input id="modal-contact-email" class="input" type="email" dir="ltr" bind:value={contactEmail} />
         </div>
         <div class="form-group">
           <label class="form-label" for="modal-contact-phone">{t('contacts.phone')}</label>
-          <input id="modal-contact-phone" class="input" bind:value={contactPhone} />
+          <input id="modal-contact-phone" class="input" type="tel" dir="ltr" bind:value={contactPhone} />
         </div>
         <div class="form-group form-group--full">
           <label class="form-label" for="modal-contact-organization">{t('contacts.organization')}</label>
@@ -571,7 +580,7 @@
         </div>
         <div class="form-group form-group--full">
           <label class="form-label" for="modal-deal-close-date">{t('deals.expectedClose')}</label>
-          <input id="modal-deal-close-date" class="input" type="date" bind:value={dealExpectedCloseDate} />
+          <input id="modal-deal-close-date" class="input" type="date" dir="ltr" bind:value={dealExpectedCloseDate} />
         </div>
         <div class="form-group form-group--full">
           <label class="form-label" for="modal-deal-owner">{t('common.owner')}</label>
@@ -656,12 +665,35 @@
         </div>
         <div class="form-group">
           <label class="form-label" for="modal-activity-due-date">{t('activities.dueDate')}</label>
-          <input id="modal-activity-due-date" class="input" type="date" bind:value={activityDueDate} />
+          <input id="modal-activity-due-date" class="input" type="date" dir="ltr" bind:value={activityDueDate} />
         </div>
         <div class="form-group">
           <label class="form-label" for="modal-activity-due-time">{t('activities.dueTime')}</label>
-          <input id="modal-activity-due-time" class="input" type="time" bind:value={activityDueTime} />
+          <input id="modal-activity-due-time" class="input" type="time" dir="ltr" bind:value={activityDueTime} />
         </div>
+        <div class="form-group">
+          <label class="form-label" for="modal-activity-repeat">{t('recurrence.repeat')}</label>
+          <select id="modal-activity-repeat" class="select" bind:value={recurrenceFrequency} disabled={isSavingActivity}>
+            <option value="">{t('recurrence.none')}</option>
+            <option value="daily">{t('recurrence.daily')}</option>
+            <option value="weekly">{t('recurrence.weekly')}</option>
+            <option value="monthly">{t('recurrence.monthly')}</option>
+          </select>
+        </div>
+        {#if recurrenceFrequency}
+          <div class="form-group">
+            <label class="form-label" for="modal-activity-count">{t('recurrence.count')}</label>
+            <input id="modal-activity-count" class="input" type="number" min="2" max="52" step="1" bind:value={recurrenceCount} disabled={isSavingActivity} />
+          </div>
+          <div class="form-group form-group--full" aria-live="polite">
+            <span>{t('recurrence.independent')}</span>
+            {#if recurrenceLast}
+              <span>{t('recurrence.preview', { count: recurrenceCount, first: activityDueDate, last: recurrenceLast })}</span>
+            {:else}
+              <span>{t('recurrence.invalid')}</span>
+            {/if}
+          </div>
+        {/if}
         <div class="form-group">
           <label class="form-label" for="modal-activity-contact">{t('deals.contact')}</label>
           <select

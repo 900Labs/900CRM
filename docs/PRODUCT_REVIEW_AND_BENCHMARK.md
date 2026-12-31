@@ -1,8 +1,8 @@
 # Product Review and Competitive Benchmark
 
 Date: 2026-07-08
-Last updated: 2026-08-17
-Branch: `codex/reports-hub`
+Product status updated: 2026-12-27
+Original benchmark branch: `codex/reports-hub`
 
 This document is a product-depth review of 900CRM's current menu surface and a
 benchmark against comparable CRM products. It is intentionally direct: 900CRM
@@ -49,12 +49,12 @@ real small business owner.
 | Contacts | Search, type/lifecycle/owner filters, saved views, health and next follow-up, duplicate review, import/export, custom-field filtering, contact detail Customer 360 summary with a Next step strip, relationship-aware activity timeline | The people list now shows health, the next follow-up, and an optional owner name. The person page primary action matches overdue, convert, or schedule. Daily lead work now lives on Leads. |
 | Leads | Dedicated Workspace list of people with lifecycle lead, health, next follow-up, and lead-only saved views | Convert stays on the person page and is the Next step when nothing is overdue. Customers stay on Contacts. |
 | Organizations | List with saved views, health, next follow-up, and owner; create/edit, notes/tags, contact linking, account detail workspace with a Next step strip, linked people/deals/activity and relationship-aware account timeline | Account list now shows health, the next follow-up, and an optional owner name. |
-| Pipeline | Kanban by stage, search, owner and attention filters, custom-field filter, saved views, deal cards, deal guidance drawer with a Next step strip, weighted forecast, stale/overdue/follow-up status, linked activities, a board-level forecast/stage-health overview, deal workspace `#/deals/:id` with a Next step strip, and clearer stage-move drop targets | Stronger daily sales surface. Cards can show an owner name. Still needs true historical stage conversion summaries. |
-| Activities | Task/call/meeting/email follow-up workbench with due buckets, week and month calendars, summary counts, quick snooze/reschedule, completion, filters, saved views, relationship breadcrumbs, and in-app reminder notifications | Week and month views are calendars of existing follow-ups. Still no due times, recurrence, or external calendar sync. |
-| Reports | Dedicated Workspace route for current pipeline and activity health, current-stage funnel ratios, due buckets, activity type mix, a clickable stale-deal list with owner, saved focus views, and a current-dataset CSV snapshot | Usable alpha reporting with a stale-deal list, owner filter, named focus views, and an unencrypted snapshot download. Still needs source dimensions and true historical conversion after stage history exists. |
+| Pipeline | Printable quotes in deal detail, Kanban by stage, search, owner and attention filters, custom-field filter, saved views, deal cards, deal guidance drawer with a Next step strip, weighted forecast, stale/overdue/follow-up status, linked activities, a board-level forecast/stage-health overview, deal workspace `#/deals/:id` with a Next step strip, and clearer stage-move drop targets | Cards can show an owner name. Each stage can order deals by next activity. Reports shows direct moves. |
+| Activities | Day opens on launch with five optional follow-up rules. Follow-ups with optional times, due buckets, week and month calendars, reminders, filters and saved views. Quick logs record visits, WhatsApp exchanges and SMS. | Finite repeats and single-event CalDAV publication are available. Two-way calendar sync remains open. |
+| Reports | Dedicated Workspace route for current pipeline and activity health, recorded direct conversions, due buckets, activity type mix, a clickable stale-deal list with owner, saved focus views, and a current-dataset CSV snapshot | Usable alpha reporting with a stale-deal list, owner filter, named focus views, and an unencrypted snapshot download. Conversion coverage starts on upgrade. Source breakdown remains open. |
 | Audit Log | Read-only table grouped under Review | Good trust feature, now visually separated from daily work. Later, it may still move deeper into Admin once Review counts are more prominent. |
 | Pending Actions | Review queue for proposed actions grouped under Review, with a sidebar count when items are waiting | Safety queue is visible when it needs a decision, without becoming daily work. |
-| Settings | Appearance, Data, and Integrations panes for locale/theme, backup/import, and email/clients | Split into three panes. Email stays a reachability probe; sync stays honestly unavailable. |
+| Settings | Appearance, Data and Integrations panes for display, protection, backups, manual transfers, Pocket, mail, calendar and external clients | Check the recovery and conflict workflows with actual users. Automatic sync remains unavailable. |
 
 ## What Comparable CRMs Emphasize
 
@@ -92,7 +92,8 @@ Scale: 0 = absent, 1 = foundation only, 2 = usable alpha, 3 = competitive.
 | Forecasting | 1 | 2 |
 | Onboarding/sample data | 2 | 3 |
 | Release/installability | 1 | 2 |
-| Mobile/team/cloud collaboration | 0 | Deferred |
+| Offline phone companion | 1 | Verify on phones |
+| Team and cloud collaboration | 0 | Deferred |
 
 ## Highest-Impact Gaps
 
@@ -136,43 +137,36 @@ a Next step path that matches the deal page. A salesperson can now inspect a
 deal without leaving the board. Sprint 106 added a board-level forecast and stage-health overview that
 groups open value and weighted forecast by currency, summarizes close-date
 health, shows current Closed Won/Lost win-rate context, and distributes
-guidance risk by stage. This is current-stage operational guidance, not true
-historical stage-conversion analytics. Deal workspace `#/deals/:id`
-(`DealDetail.svelte`) shipped 2026-08-13, so deeper deal editing and detail
-routing are no longer remaining work.
-
-Recommended outcome: true stage-conversion summaries only after the data
-model stores stage-transition history. Board drag now highlights valid
-drop columns, ignores the current stage, and confirms the move.
+guidance risk by stage. The board keeps those current metrics separate from
+the history in Reports. Sellers can open a deal at `#/deals/:id`, order a
+stage by next activity or drag a card to another stage. Dragging highlights
+valid drop columns and confirms the move.
 
 ### 4. Activities now have a follow-up workbench, but not a full calendar
 
+[Day](SELLER_WORKFLOWS.md) opens on launch and keeps all work visible
+independently of filters. Five optional rules propose tasks for review.
 Sprint 107 moved Activities from a flat list toward daily follow-up discipline:
 the route now groups work into Overdue, Today, This Week, Later,
 Unscheduled, and Completed buckets, shows priority counts, and allows quick
 snooze/reschedule/complete actions while preserving relationship context.
 This closes the first daily-work gap. In-app reminder polling
 (`activityReminders.ts`) is shipped. Activities also has Monday–Sunday
-week and month grids of those same follow-ups. Users who plan heavily by
-time still need due times, recurrence, and optional external calendar sync.
+week and month grids of those same follow-ups. The editor accepts an optional
+time. Date-only items remain due through the end of the local day.
 
-Recommended outcome: keep week and month as the planning layer until due
-times or recurrence are justified.
+[Recurring activities](SLICE_8.md) are independent after creation. Review
+timed follow-ups across clock changes on each target platform. Calendar
+publication adds one event and leaves later edits local.
 
-### 5. Reports now have a home, but they are still operational snapshots
+### 5. Reports separate direct moves from current totals
 
-Sprint 108 moved the embedded Dashboard report cards into a dedicated Reports
-route under Workspace navigation. The page shows current pipeline win rate,
-open/closed counts, current stage distribution, current-stage funnel ratios,
-activity completion, overdue rate, due buckets, and type breakdown. The labels
-make clear that funnel ratios are current-stage comparisons, not historical
-stage-transition analytics.
-
-Recommended outcome: keep Reports focused on current operational health until
-the data model stores stage-transition history and richer report dimensions
-such as owner/source are available. Named focus views and a current-dataset
-snapshot download are in place. Historical conversion still waits on stage
-history.
+The Reports workspace shows current pipeline and activity health, a list of
+stale deals, saved views and CSV download. [Direct conversion](SELLER_WORKFLOWS.md#read-a-conversion-rate)
+counts deals once per pair, even if they move backward and repeat a step.
+Historical coverage begins at the first observation. Time before upgrade
+cannot be reconstructed from current deal rows. The owner filter applies to
+the stale list. Source and owner breakdowns for conversions remain open.
 
 ### 6. Admin/safety items crowd primary navigation
 
@@ -182,14 +176,13 @@ CRM work for most users. They make the app feel technical.
 Recommended outcome: group these under a Review/Admin section, or show them
 only when counts require attention.
 
-### 7. Settings is overloaded — improved
+### 7. Settings and communication
 
-Settings is now a three-pane shell: Appearance (locale, theme, date, currency,
-reminders, about), Data (import/export and backup/restore), and Integrations
-(sync honesty, email probe, external clients).
-
-Remaining: email is still a probe, not a mailbox; there is no Admin/Safety
-pane; update checks stay hidden until a signed public release.
+Appearance holds language, display and reminder preferences. Data covers
+workspace protection, backups, transfers and [Pocket](SLICE_8.md). Integrations
+separates the TCP test from authenticated Inbox previews, reviewed email and
+one-way calendar publication. Full mailbox sync and team accounts remain
+outside the current scope. Signed builds can expose manual update checks.
 
 ## Recommended Product-Depth Sprints
 
@@ -234,7 +227,7 @@ These are ordered to improve perceived product value fastest.
    - Added board-level open pipeline value, weighted forecast, next-30-day close
      forecast, close-date health, win-rate context, and per-stage current health
      metrics derived from the current filtered board.
-   - Remaining work: true conversion summaries after stage history exists.
+   - Added optional next activity ordering within each filtered stage.
      Board drag now highlights valid drop columns, ignores the current
      stage, and confirms the move.
 
@@ -245,20 +238,19 @@ These are ordered to improve perceived product value fastest.
      relationship breadcrumbs.
    - Added named saved views for type, status, due-bucket, and custom-field
      filters.
-   - Remaining work: due times, recurrence, and optional external calendar
-     sync. Reminders, week, and month grids are shipped.
+   - Added optional due times and quick logs for visits, WhatsApp and SMS.
+   - Day opens on launch with inline task controls and recent completions.
+   - Repeat schedules and one-way publication are available. Provider acceptance remains open.
 
 6. **Reports Hub** - first dedicated route completed
    - Moved dashboard reports into a Reports page under Workspace navigation.
    - Added current pipeline win rate, open/closed counts, current stage
-     distribution, current-stage funnel ratios, activity completion, overdue
+     distribution, recorded direct conversions, activity completion, overdue
      rate, due buckets, and activity type mix.
    - Added named saved views for report focus: Pipeline, Activities, or
      Stale Deals.
-   - Added a current-dataset CSV snapshot download. The file includes
-     the honesty note that ratios are not historical conversion.
-   - Remaining work: source/owner breakdown where supported, and true
-     historical conversion only after stage history exists.
+   - CSV includes observation counts, direct moves and fractional rates.
+   - Source and owner breakdowns for conversion remain open.
 
 7. **Local Automation Lite** - explicit local suggestions completed
    - Added a Pipeline stage-move prompt that drafts a follow-up only after a
@@ -270,7 +262,8 @@ These are ordered to improve perceived product value fastest.
      local-day bucketing rules from the Activities workbench.
    - Added import wizard guidance that clarifies source/tag columns are not
      applied automatically to contacts and that tag links require local IDs.
-   - Remaining work: saved automation rules, recurring reminders, full
+   - Added five saved local rules with editable task previews on Day.
+   - Remaining work includes recurring reminders, full
      workflow automation, owner/source dimensions, and auto-tagging only after
      import/rollback semantics explicitly support it.
 

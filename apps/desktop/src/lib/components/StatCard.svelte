@@ -91,13 +91,8 @@
   }
 
   .stat-card.accent {
-    border-color: var(--color-primary-200);
-    background-color: var(--color-primary-50);
-  }
-
-  :global([data-theme="dark"]) .stat-card.accent {
-    border-color: rgba(32, 128, 141, 0.3);
-    background-color: rgba(32, 128, 141, 0.08);
+    border-color: var(--surface-selected);
+    background-color: var(--surface-active);
   }
 
   .stat-header {
@@ -107,7 +102,7 @@
   }
 
   .stat-icon {
-    color: var(--color-primary-500);
+    color: var(--icon-accent);
     flex-shrink: 0;
   }
 
@@ -115,13 +110,12 @@
     font-size: var(--text-sm);
     font-weight: var(--weight-medium);
     color: var(--text-secondary);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    overflow-wrap: anywhere;
   }
 
   .stat-value {
     font-size: var(--text-2xl);
+    overflow-wrap: anywhere;
     font-weight: var(--weight-bold);
     color: var(--text-primary);
     letter-spacing: var(--tracking-tight);
@@ -142,6 +136,6 @@
     color: var(--text-tertiary);
   }
 
-  .stat-trend.up   { color: var(--color-success-500); }
-  .stat-trend.down { color: var(--color-danger-500); }
+  .stat-trend.up   { color: var(--text-success); }
+  .stat-trend.down { color: var(--text-danger); }
 </style>

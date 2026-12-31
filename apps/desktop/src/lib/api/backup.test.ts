@@ -10,6 +10,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 
 import {
   createLocalBackup,
+  isBackupPassphraseError,
   restoreLocalBackupToAppData,
   validateLocalBackup,
   type LocalBackup,
@@ -24,6 +25,7 @@ const metadata = {
   schema_version: 4,
   device_id: 'device-1',
   database_file: '900crm.db',
+  encrypted: false,
 };
 
 describe('backup API', () => {
@@ -43,7 +45,7 @@ describe('backup API', () => {
     await expect(createLocalBackup('/tmp/backup')).resolves.toEqual(response);
 
     expect(invokeMock).toHaveBeenCalledWith('create_local_backup', {
-      backup_dir: '/tmp/backup',
+      grant_id: '/tmp/backup',
     });
   });
 
@@ -59,7 +61,7 @@ describe('backup API', () => {
     await expect(validateLocalBackup('/tmp/backup')).resolves.toEqual(response);
 
     expect(invokeMock).toHaveBeenCalledWith('validate_local_backup', {
-      backup_dir: '/tmp/backup',
+      grant_id: '/tmp/backup',
     });
   });
 
@@ -74,9 +76,31 @@ describe('backup API', () => {
     await expect(restoreLocalBackupToAppData('/tmp/backup', true)).resolves.toEqual(response);
 
     expect(invokeMock).toHaveBeenCalledWith('restore_local_backup_to_app_data', {
-      backup_dir: '/tmp/backup',
+      grant_id: '/tmp/backup',
       confirm_destructive_restore: true,
     });
+  });
+
+  it('passes the exact backup passphrase to create, validate, and explicitly confirmed restore', async () => {
+    const passphrase = '  portable backup passphrase  ';
+
+    await createLocalBackup('create-grant', passphrase);
+    await validateLocalBackup('restore-grant', passphrase);
+    await restoreLocalBackupToAppData('restore-grant', true, passphrase);
+
+    expect(invokeMock.mock.calls).toEqual([
+      ['create_local_backup', { grant_id: 'create-grant', passphrase }],
+      ['validate_local_backup', { grant_id: 'restore-grant', passphrase }],
+      ['restore_local_backup_to_app_data', {
+        grant_id: 'restore-grant', confirm_destructive_restore: true, passphrase,
+      }],
+    ]);
+  });
+
+  it('distinguishes retryable passphrase errors from expired selections or unrelated errors', () => {
+    expect(isBackupPassphraseError('backup_passphrase_required')).toBe(true);
+    expect(isBackupPassphraseError('backup_passphrase_rejected')).toBe(true);
+    expect(isBackupPassphraseError('This selection expired')).toBe(false);
   });
 
   it('rejects restoreLocalBackupToAppData without exactly true destructive confirmation', async () => {

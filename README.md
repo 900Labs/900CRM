@@ -42,7 +42,7 @@ Learn more at [900labs.com/impact](https://www.900labs.com/impact).
 - **Schools, clinics, and government offices** that require local data sovereignty
 - **Anyone** who wants a capable CRM that doesn't cost anything and doesn't phone home
 
-Your business data stays on your device. Nothing is ever uploaded anywhere.
+Your CRM database stays on your device. You choose what to export, send by email or publish to a calendar.
 
 ![900CRM dashboard overview screen](docs/assets/readme/900crm-dashboard.png)
 
@@ -50,9 +50,9 @@ Your business data stays on your device. Nothing is ever uploaded anywhere.
 
 ## Current Status
 
-The source app is version `0.9.0`: a strong local-first CRM foundation, but
-not a published 1.0 installer and still thinner than established CRMs in
-daily-work depth. The current product-depth review is tracked in
+Feature development is frozen for the [unsigned 0.10.0 Windows and Linux candidate](docs/ACCEPTANCE.md#unsigned-0100-candidate).
+Use a disposable workspace for testing. Public distribution is pending.
+The current product review is tracked in
 [Product Review and Competitive Benchmark](docs/PRODUCT_REVIEW_AND_BENCHMARK.md).
 
 Use [Documentation Index](docs/README.md) as the starting point for current
@@ -64,7 +64,9 @@ they are not the best source for current product truth.
 ## Features
 
 ### Contacts
-Manage people in the Contacts list. Add custom fields, tags, notes, website or local-file bookmarks, and an optional owner name. Owner is free text on the record, not a user account or team. Contact pages show a Next step strip for the next local action: complete an overdue follow-up, convert a lead, or add a follow-up.
+Manage people in the Contacts list. Add custom fields, tags, notes, website links or local-file bookmarks in Links, and an optional owner name. Owner is free text on the record, not a user account or team. Contact pages show a Next step strip for the next local action: complete an overdue follow-up, convert a lead, or add a follow-up.
+
+In Contacts and Leads, select **Name**, **Organization** or **Type** to sort the whole list. Contacts also offers **Lifecycle**. Name sorts by first name. Select the same heading again to reverse the order. Text searches rank matches by relevance. Clear the search to return to the selected order.
 
 ![900CRM contacts management screen](docs/assets/readme/900crm-contacts.png)
 
@@ -75,43 +77,74 @@ Leads is a Workspace list of people whose lifecycle is `lead`. Converted people 
 Organizations (accounts) have their own list and workspace page. They can store an optional owner name. Account pages use the same Next step strip as contacts and deals.
 
 ### Pipeline
-Visual kanban-style deal pipeline with drag-and-drop stages. Track every deal from first contact to close. See the total value of your pipeline at a glance. Deals can store an optional owner name. The deal page and the pipeline deal drawer show the Next step strip so the primary button matches overdue work, a missing follow-up, or a missing close date.
+Drag deals between stages on the kanban board. The board loads deals in batches of up to 500, so filters and totals include older deals too. Each deal can have an owner name. The Next step strip in the deal page and drawer points to overdue work, a missing follow-up or a missing close date.
+
+Choose **Next activity** to order each stage by upcoming work, with overdue appointments first. The default order remains available. Columns measure cards as they appear, including cards with wrapped titles. Focus a column and use Home or End to reach either end of the list. On short screens, scroll the page down to the board. The [large Pipeline checks](docs/PIPELINE_LOAD.md) include a 501-deal sample and expected totals.
 
 ![900CRM pipeline kanban screen](docs/assets/readme/900crm-pipeline.png)
 
 ### Activities
-Link tasks, calls, meetings, and follow-ups to any contact or deal. Set due dates and receive desktop notifications. Switch from the due-bucket list to a Monday-Sunday week grid or a Monday-aligned month grid. Drag a week-grid card to another day to reschedule. There are still no times, recurrence, or external calendars.
+The app opens on **Day**. Check overdue work, today's appointments and recent completions, then complete or reschedule a task in place. [Five optional follow-up rules](docs/SELLER_WORKFLOWS.md#review-follow-ups) suggest tasks for inactive or won deals, possible import duplicates, waiting leads and approaching close dates. Each task needs your confirmation.
+
+Link a follow-up to a contact, organization or deal. Week, Month and the record history show the local time if you set one. Leave the time blank to keep the item due for the whole local day. With desktop reminders enabled and the app running, timed follow-ups can trigger a reminder, including those scheduled for midnight.
+
+To record a visit, WhatsApp exchange or SMS that already happened, use the quick actions on the record. Its history opens to the page with the new entry. From Activities, choose a record first or keep **Activities only** for an unlinked entry. The selector resets after each save. These actions record completed work locally. They never send a message.
+
+Use Due Focus to filter the list or either calendar. Save a filtered view for any of the seven activity types, or drag a week card to reschedule it. Choose **Repeat** in the Add Activity dialog to [schedule 2 to 52 independent activities](docs/SLICE_8.md#schedule-several-follow-ups).
 
 ![900CRM activities screen](docs/assets/readme/900crm-activities.png)
 
 ### Dashboard
-At-a-glance counts on every launch: contacts, active deals, pipeline value, and upcoming tasks. A recent-activity list shows upcoming follow-ups. The morning attention queue can be filtered by owner.
+Press `1` to see contacts, active deals, pipeline value and upcoming tasks. A recent-activity list shows upcoming follow-ups. The morning attention queue can be filtered by owner.
 
 ### Reports
-Reports shows current pipeline and activity health, plus stale open deals. You can download the numbers on the page as an unencrypted CSV snapshot. That file is the current dataset, including the honesty note that the ratios are not historical stage conversion.
+Reports shows current pipeline and activity health, stale open deals and [direct stage conversions](docs/SELLER_WORKFLOWS.md#read-a-conversion-rate). Tracking starts with the current stage of each existing deal. Download the selected sections as an unencrypted CSV snapshot.
 
 ### Review
 The Review sidebar lists Pending Actions and the Audit Log. Pending Actions shows a count when proposed actions are waiting.
 
-### Search
-Full-text search across contacts, deals, and activities. Instant results as you type in the query box. Works 100% offline; every search query stays on your machine.
+### Search and keyboard shortcuts
+Press `Ctrl+K` or `Cmd+K` to open the command palette. Type part of a page or record name, use the arrow keys to choose a result, then press `Enter`. Press `Escape` to return to the control you started from.
+
+| Keys | Action |
+|---|---|
+| `1` to `7` or `١` to `٧` | Open Dashboard, Leads, Contacts, Organizations, Pipeline, Activities or Reports, in that order. |
+| `/` | Focus global search. Use ↑ or ↓ and `Enter` to open a match. |
+| `?` or `؟` | Show keyboard shortcuts. Use `Escape` to dismiss them. |
+| First `Tab`, then `Enter` | Skip the sidebar and focus the current page. |
+
+Single-key shortcuts leave text fields and open dialogs alone. In global search, press `Escape` before using a number to switch pages. Contacts, organizations and deals open their record pages. Activity matches open Activities. Matching notes and tags appear for reference.
+
+On a Pipeline card or stage control, use `←` and `→` to move focus to the stage on that side. The deal stays in its current stage. In Activities, use the same keys on the Day, List, Week and Month tabs.
 
 ### Import / Export
 Bring your existing data in with local CSV or JSON import for contacts, deals, activities, organizations, generic notes, tags, and custom field definitions, including supported custom field values for flat CRM records. Export supported data sets, including audit logs, to CSV or JSON for use in spreadsheets, accountability review, accounting tools, or data migration. See [Import and Export](docs/IMPORT_EXPORT.md) for the current formats, export-only audit log semantics, local-ID note/tag semantics, duplicate preflight behavior, rollback options, and known gaps.
 
+Choose files through the system dialog. Keep the original CSV for reimport so protected text such as phone numbers starting with `+` is restored correctly. Contact exports include all active rows. Deal import highlights invalid amounts before you confirm. If an import partially succeeds, retry only the failed rows or undo the import from its summary.
+
+### Quotes
+Open the full deal page to [prepare a quote](docs/SELLER_WORKFLOWS.md#prepare-a-quote). Add line items, tax and terms, then preview and print or save a PDF locally.
+
+### Workspace protection and transfer
+In **Settings → Data**, you can [encrypt the workspace or set an app lock](docs/WORKSPACE_PROTECTION.md). Both start off. Keep the passphrase safe. A separate [folder transfer](docs/FOLDER_MERGE.md) lets you preview changes from another device and choose which version of each conflicting record to keep. Transfer files contain readable data.
+
 ### Backup / Restore
-Create local SQLite backups from Settings, validate backup integrity before restore, and restore only after explicit confirmation. See [Backup and Restore](docs/BACKUP_RESTORE.md) for the safety workflow.
+Backups inherit the database encryption setting. You can give a backup its own passphrase. Validate the folder and confirm replacement before restoring. See [Backup and Restore](docs/BACKUP_RESTORE.md) for the safety workflow.
 
 ![900CRM settings data management surface](docs/assets/readme/900crm-data-management.png)
 
 ### Settings
-Settings is three panes: Appearance (language, theme, dates, currency, desktop reminders), Data (import/export and local backup/restore), and Integrations (sync honesty, optional email TCP probe, and external-client placeholders). Full email send and receive is not implemented.
+Use Appearance for language, theme, dates, currency and desktop reminders. Data holds workspace protection, folder transfers, import, export, backup and restore. [900CRM Pocket](docs/SLICE_8.md#take-selected-contacts-with-you) lets you take selected contacts to an offline phone and bring completed calls, visits and messages back for review. The files are unencrypted.
+
+In **Integrations**, [publish one activity to CalDAV, preview recent Inbox headers or send one plain-text email](docs/SLICE_8.md). These optional actions use your provider and credentials on request. The separate TCP test only checks whether a server is reachable.
+
+In signed Windows and Linux builds, go to **Settings → Appearance → About** and select **Check for updates**. Downloading an update verifies it first. Save your work and make a backup before choosing **Install and restart**. Leaving this pane before installation discards the offer. Source builds keep this control hidden by default.
 
 ### Internationalization (i18n)
-The entire interface is localized. Switch languages in settings instantly. Arabic enables right-to-left (`dir=rtl`) with some logical CSS; layout polish is still in progress and is not full RTL. Community translations welcome.
+Switch languages in Settings under Appearance. Arabic places the sidebar, first Pipeline stage and first day of the week on the right. Email addresses and phone numbers keep their left-to-right order within Arabic records. We welcome native speakers' feedback on the translations.
 
 ### Offline-First by Design
-Every core CRM feature works without an internet connection. There is no "offline mode" to enable because offline is the default. Sync configuration and changelog foundations exist for future team workflows, but real multi-device sync transport is not implemented today: `trigger_sync` explicitly reports a `not_implemented` state rather than claiming a successful sync.
+Core CRM workflows run without a network connection. [Folder and USB merge](docs/FOLDER_MERGE.md) lets you compare records from another copy of a workspace. Automatic multi-device sync remains unavailable.
 
 ### MCP Readiness
 MCP support is optional and is not started by the desktop app today. `crates/crm-mcp` now has a disabled-by-default local stdio boundary for reviewed read tools plus `create_activity_draft` pending-action creation; it is not a network server, token surface, AI agent, or direct write runtime. See [MCP Readiness Baseline](docs/MCP_READINESS.md) for the current boundaries and future acceptance checklist.
@@ -147,7 +180,7 @@ There is no account to create, no telemetry, and no analytics. Your contacts, de
 
 | Technology | Role | Why we chose it |
 |---|---|---|
-| [Tauri v2](https://tauri.app/) | Desktop shell & native OS integration | Rust-based, ~3 MB binaries (vs. 150+ MB for Electron), no bundled browser engine |
+| [Tauri v2](https://tauri.app/) | Desktop shell & native OS integration | Rust-based, uses the system WebView without bundling a browser engine |
 | [Rust](https://www.rust-lang.org/) | Backend logic, data engine, IPC | Memory-safe, fast, compiles to native code on all platforms |
 | [Svelte 5](https://svelte.dev/) | Frontend UI | Smallest runtime of any major framework, runes-based reactivity, no virtual DOM |
 | [SQLite](https://www.sqlite.org/) | Local data storage | Zero-configuration, single-file database, handles millions of CRM records |
@@ -164,9 +197,9 @@ This section walks you through getting 900CRM running locally for development. P
 
 ### Prerequisites
 
-- **Node.js 20 or later** — [nodejs.org](https://nodejs.org/)
+- **Node.js** [20.19+ on 20.x, 22.13+ on 22.x, or 24+](https://nodejs.org/) for the locked development tools
   - Verify: `node --version` → `v20.x.x` or higher
-- **Rust stable 1.70 or later** — [rustup.rs](https://rustup.rs/)
+- **Rust stable 1.89 or later** — [rustup.rs](https://rustup.rs/)
   - Verify: `rustc --version` and `cargo --version`
 - **Git** — [git-scm.com](https://git-scm.com/)
 
@@ -178,6 +211,7 @@ This section walks you through getting 900CRM running locally for development. P
 sudo apt update
 sudo apt install -y \
   libwebkit2gtk-4.1-dev \
+  perl \
   build-essential \
   curl \
   wget \
@@ -193,7 +227,8 @@ For other Linux distributions, see [Tauri prerequisites](https://tauri.app/start
 #### Windows
 
 1. Install [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the "Desktop development with C++" workload.
-2. WebView2 is included with Windows 10 (1803+) and Windows 11. Older systems: install the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
+2. Make sure Perl is on your PATH for the vendored OpenSSL build, for example via Strawberry Perl.
+3. WebView2 is included with Windows 10 (1803+) and Windows 11. Older systems: install the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
 
 #### macOS
 
@@ -201,7 +236,7 @@ For other Linux distributions, see [Tauri prerequisites](https://tauri.app/start
 xcode-select --install
 ```
 
-That is all. Rust handles the rest.
+The vendored OpenSSL build also needs Perl on your PATH.
 
 ### Step-by-Step Setup
 
@@ -247,26 +282,22 @@ The E2E smoke suite runs the Vite-rendered browser shell with Playwright Chromiu
 
 ## Release Status
 
-900CRM does not currently publish pre-built installers or public GitHub release
-artifacts. Current CI is verification-only; a separate manual release workflow
-can build unsigned Windows, macOS, and Linux release-candidate packages with
-per-platform checksums, release metadata, and an SPDX-shaped dependency
-inventory.
+Build from source for now. The `v0.9.0` tag points to an older alpha commit.
+Its unsigned Windows and Linux packages remain in an unpublished draft.
+Version 1.0 targets Windows and Linux. The [manual packaging workflow](.github/workflows/release.yml) supports unsigned test builds and an opt-in [signed release](docs/SIGNED_RELEASES.md). macOS distribution will follow later.
 
 The intended public release artifacts are:
 
 | Platform | Artifact | Minimum target | Current status |
 |---|---|---|---|
-| **Windows** | `.msi` or `.exe` installer | Windows 10 (1803+) | Unsigned release-candidate workflow exists |
+| **Windows** | `.msi` or `.exe` installer | Windows 10 (1803+) | Publisher signing and native install checks pending |
 | **macOS** | `.dmg` disk image | macOS 11 Big Sur (Intel & Apple Silicon) | Deferred until Developer ID signing and notarization |
-| **Linux** | `.deb` package | Ubuntu 24.04 / Debian 13 (glibc 2.39+) | Unsigned release-candidate workflow exists |
-| **Linux** | `.AppImage` | glibc 2.39+ distributions | Unsigned release-candidate workflow exists |
+| **Linux** | `.deb` and `.AppImage` | Ubuntu 22.04 / Debian 12 (glibc 2.35+) | New build target. The older draft requires glibc 2.39+. Native testing remains open. |
 
 See [Release Readiness](docs/RELEASE.md) for the manual verification checklist,
 the guarded release-packaging workflow, generated checksums/SBOM metadata, and
-the explicit not-yet-implemented signing, notarization, and publishing
-boundaries. See the [Alpha Readiness Audit](docs/ALPHA_READINESS.md) for the
-current-vs-remaining phase map.
+the remaining signing and publication requirements.
+The [Alpha Readiness Audit](docs/ALPHA_READINESS.md) tracks progress by phase.
 
 ---
 
@@ -277,7 +308,7 @@ current-vs-remaining phase map.
 | Language | Code | Coverage | Status |
 |---|---|---|---|
 | English | `en` | 100% | Complete — base language |
-| Arabic | `ar` | 100% | Machine-assisted — native review welcome (RTL direction enabled; layout polish in progress) |
+| Arabic | `ar` | 100% | Machine-assisted — native review welcome (RTL on primary routes) |
 | Hausa | `ha` | 100% | Machine-assisted — native review welcome |
 | Bengali | `bn` | 100% | Machine-assisted — native review welcome |
 | French | `fr` | 100% | Machine-assisted — native review welcome |
@@ -292,7 +323,7 @@ translations are machine-assisted and benefit from native-speaker review — see
 the [Translation Guide](CONTRIBUTING.md#translation-guide) to contribute
 corrections. The app falls back to English for any missing key.
 
-To add a new language or improve an existing translation, see the [Translation Guide in CONTRIBUTING.md](CONTRIBUTING.md#translation-guide).
+Use the [offline review sheet](docs/LOCALIZATION.md) to compare a translation with English and save suggested edits.
 
 ---
 
@@ -425,7 +456,7 @@ Please read [CONTRIBUTING.md](CONTRIBUTING.md) for full details on how to get st
 - [x] Organizations (accounts) with optional owner name
 - [x] Visual kanban pipeline with drag-and-drop
 - [x] Next step strip on contact, deal, and account pages (and the pipeline deal drawer)
-- [x] Activities: tasks, calls, meetings, plus week and month grids
+- [x] Activities with optional due times, visit and message logs, and week and month grids
 - [x] Dashboard with at-a-glance metrics and an owner-filterable morning queue
 - [x] Reports snapshot with unencrypted CSV download
 - [x] Review sidebar Pending Actions count
@@ -437,22 +468,26 @@ Please read [CONTRIBUTING.md](CONTRIBUTING.md) for full details on how to get st
 
 ### Completed App Foundations
 - [x] Custom fields on any entity type
-- [x] Reports and conversion funnels
+- [x] Direct conversions from recorded stage changes, alongside current stage counts
 - [x] Desktop reminders and notifications
 - [x] Multi-currency display
 - [x] Local backup validation and restore UI
+- [x] Optional workspace encryption, encrypted backups and a separate app lock
+- [x] Manual folder or USB merge with conflict review
+- [x] Offline quotes with local printing and PDF output
 - [x] Additional languages: Portuguese (Brazilian), Vietnamese
 - [x] Additional languages: Hausa, Bengali
+- [x] Optional IMAP header preview and reviewed SMTP send, separate from the TCP test
+- [x] Daily, weekly and monthly follow-ups with one-way CalDAV publication
+- [x] Offline phone page with reviewed return of completed interactions
 
-### In Progress
-- [ ] Email server connection test (SMTP/IMAP TCP reachability/banner probe only; full send/receive is not implemented)
+### Longer-term plans
 
-### v2.0.0 — Planned (Long-term)
+See the [product roadmap](docs/PRODUCT_ROADMAP.md) for priorities.
+
 - [ ] Plugin system for community extensions
-- [ ] Optional multi-device sync (self-hosted server)
 - [ ] Mobile companion app (Tauri mobile)
-- [ ] Quotes and invoice generation (PDF output)
-- [ ] WhatsApp integration for business communication
+- [ ] WhatsApp contact field alongside local activity logging
 
 ---
 

@@ -42,6 +42,9 @@ export const CONTACT_IMPORT_FIELDS: ImportFieldOption<ContactImportTargetField>[
   { value: 'city', label: 'City' },
   { value: 'country', label: 'Country' },
   { value: 'notes', label: 'Notes' },
+  { value: 'contact_type', label: 'Contact type' },
+  { value: 'lifecycle', label: 'Lifecycle' },
+  { value: 'owner', label: 'Owner' },
 ];
 
 export const ORGANIZATION_IMPORT_FIELDS: ImportFieldOption<OrganizationImportTargetField>[] = [
@@ -345,14 +348,18 @@ export function suggestImportMapping(
   headers: string[],
   customFields: CustomFieldDefinition[] = [],
 ): ColumnMapping {
-  const fields = getImportFieldOptions(entity, customFields)
-    .map((field) => field.value)
-    .filter((field) => !field.startsWith('custom:'));
+  const targets = getImportFieldOptions(entity, customFields).map((field) => field.value);
+  const fields = targets.filter((field) => !field.startsWith('custom:'));
+  const exactTargets = new Set<string>(targets);
   const suggested = mapColumns(headers, fields);
   const aliases = getImportAliases(entity);
   const customAliases = getCustomImportAliases(entity, customFields);
 
   for (const header of headers) {
+    if (header.startsWith('custom:')) {
+      suggested[header] = exactTargets.has(header) ? header : null;
+      continue;
+    }
     const normalized = normalizeHeader(header);
     const alias = aliases[normalized];
     if (alias) {

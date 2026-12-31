@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "900CRM",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "identifier": "com.900labs.crm",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -23,12 +23,13 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: asset: https://asset.localhost; connect-src ipc: http://ipc.localhost"
+      "csp": "default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data: asset: https://asset.localhost; connect-src ipc: http://ipc.localhost"
     }
   },
   "bundle": {
     "active": true,
     "targets": "all",
+    "resources": ["notices/SQLCipher.txt", "notices/OpenSSL.txt"],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -39,16 +40,12 @@
     "shortDescription": "Offline-first CRM for developing nations",
     "longDescription": "900CRM is a free, open-source, offline-first Customer Relationship Management tool designed for businesses in developing economies. Built with Tauri, Svelte, and Rust, it works on low-bandwidth connections, older hardware, and intermittent internet. No cloud dependency required.",
     "copyright": "Copyright © 2026 900 Labs",
-    "category": "Business",
-    "linux": {
-      "deb": {
-        "depends": []
-      }
-    }
+    "category": "Business"
   },
   "plugins": {
-    "fs": {},
-    "shell": { "open": true },
+    "shell": {
+      "open": "(?:https?://[^/?#\\s\\p{Cc}\\\\]+(?:[/?#][^\\s\\p{Cc}\\\\]*)?|mailto:[^\\s\\p{Cc}\\\\]+)"
+    },
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDUyQzQwOTE3MUM1OUJGQUQKUldTdHYxa2NGd25FVW1YNmtCak1IeXhsM2puOFh1YmRCbjUyVTR2Q0w2S2t4RmMyaTljeERuaFoK",
       "endpoints": ["https://github.com/900Labs/900CRM/releases/latest/download/latest.json"]

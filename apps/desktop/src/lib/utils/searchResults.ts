@@ -39,6 +39,18 @@ export function mapGlobalSearchResultToSearchResult(result: GlobalSearchResult):
   };
 }
 
+/** Only return destinations the desktop router can open. */
+export function searchResultHref(result: SearchResult): string | null {
+  switch (result.type) {
+    case 'contact': return `/contacts/${result.id}`;
+    case 'organization': return `/organizations/${result.id}`;
+    case 'deal': return `/deals/${result.id}`;
+    case 'activity': return '/activities';
+    case 'note':
+    case 'tag': return null;
+  }
+}
+
 export function searchResultTypeLabel(type: GlobalSearchEntityType, translate: Translate): string {
   const key = TYPE_LABEL_KEYS[type];
   const label = translate(key);

@@ -27,9 +27,11 @@ const {
   }),
 );
 
-vi.mock("@tauri-apps/plugin-dialog", () => ({
-  open: openDialogMock,
-  save: vi.fn(),
+vi.mock("$lib/api/localFile", () => ({
+  pickLocalFile: async () => {
+    const path = await openDialogMock();
+    return path ? { grant_id: path, display_path: path } : null;
+  },
 }));
 
 vi.mock("$lib/api/importExport", async (importOriginal) => {
@@ -58,6 +60,7 @@ vi.mock("$lib/stores/reloadWorkspace", () => ({
 }));
 
 import ImportExport from "./ImportExport.svelte";
+import type { ImportRollbackPlan, ImportWithBackupResult } from "$lib/api/importExport";
 
 const backupPath = "/tmp/app-data/pre-import-backups/backup-1";
 const backupValidation = {
@@ -76,8 +79,9 @@ const backupValidation = {
 const importWithBackupResult = {
   import: { created: 1, skipped: 0, errors: [] },
   backup: backupValidation,
+  backup_grant_id: "snapshot-grant",
 };
-const rollbackPlan = {
+const rollbackPlan: ImportRollbackPlan = {
   token: "rollback-token-1",
   actions: [
     {
@@ -105,12 +109,13 @@ const rollbackPlan = {
     },
   ],
 };
-const importWithRollbackResult = {
+const importWithRollbackResult: ImportWithBackupResult = {
   import: { created: 1, skipped: 0, errors: [], rollback_plan: rollbackPlan },
   backup: backupValidation,
+  backup_grant_id: "snapshot-grant",
 };
 
-async function renderJsonImportSummary(result = importWithBackupResult) {
+async function renderJsonImportSummary(result: ImportWithBackupResult = importWithBackupResult) {
   openDialogMock.mockResolvedValue("/tmp/contacts.json");
   previewJsonMock.mockResolvedValue({
     total_rows: 1,
@@ -1006,6 +1011,7 @@ describe("ImportExport component", () => {
     importJsonWithMappingMock.mockResolvedValue({
       import: { created: 0, merged: 1, skipped: 0, errors: [] },
       backup: backupValidation,
+  backup_grant_id: "snapshot-grant",
     });
 
     render(ImportExport, { open: true });
@@ -1061,6 +1067,7 @@ describe("ImportExport component", () => {
       entity_type: "deals",
       total_rows: 1,
       duplicate_warning_count: 1,
+      validation_errors: ["Row 3: invalid amount (Acme Renewal)"],
       warnings: [
         {
           entity_type: "deals",
@@ -1077,6 +1084,7 @@ describe("ImportExport component", () => {
     importJsonWithMappingMock.mockResolvedValue({
       import: { created: 0, merged: 1, skipped: 0, errors: [] },
       backup: backupValidation,
+  backup_grant_id: "snapshot-grant",
     });
 
     render(ImportExport, { open: true });
@@ -1094,6 +1102,8 @@ describe("ImportExport component", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Detect duplicates" }));
     await screen.findByText("Duplicate auto-merge is enabled for this import.");
     await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(screen.getByText(/Rows with invalid amounts will be skipped if you continue \(1\)/)).toBeTruthy();
+    expect(screen.getByText("Row 3: invalid amount (Acme Renewal)")).toBeTruthy();
     await fireEvent.click(screen.getByRole("button", { name: "Confirm import" }));
 
     await waitFor(() => {
@@ -1115,6 +1125,7 @@ describe("ImportExport component", () => {
     await renderJsonImportSummary({
       import: { created: 1, skipped: 0, errors: [] },
       backup: { ...backupValidation, backup_dir: "" },
+      backup_grant_id: "",
     });
 
     expect(screen.queryByRole("button", { name: "Restore pre-import backup" })).toBeNull();
@@ -1140,10 +1151,72 @@ describe("ImportExport component", () => {
       expect(rollbackCompletedImportMock).toHaveBeenCalledWith(rollbackPlan);
     });
     expect(
-      screen.getByText("Row rollback complete: 1 rolled back, 0 skipped, 0 row errors."),
+      await screen.findByText("Row rollback complete: 1 rolled back, 0 skipped, 0 row errors."),
     ).toBeTruthy();
     expect((screen.getByRole("button", { name: "Rollback imported rows" }) as HTMLButtonElement).disabled).toBe(true);
     expect(validateLocalBackupMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps mapped import results and undo available when workspace refresh fails", async () => {
+    reloadWorkspaceAfterDataReplaceMock.mockRejectedValue(new Error("store reload failed"));
+
+    await renderJsonImportSummary(importWithRollbackResult);
+
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "The import completed, but the workspace did not refresh: store reload failed.",
+    );
+    expect(screen.getByText("Created")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Rollback imported rows" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Restore pre-import backup" })).toBeTruthy();
+  });
+
+  it("warns against retrying a partially successful mapped import", async () => {
+    const partialResult = {
+      ...importWithBackupResult,
+      import: { created: 1, merged: 1, skipped: 2, errors: ["row 5: invalid email"] },
+    };
+
+    await renderJsonImportSummary(partialResult);
+
+    expect(await screen.findByText(/Some rows failed after others were imported/)).toBeTruthy();
+    expect(screen.getByText("row 5: invalid email")).toBeTruthy();
+  });
+
+  it("refreshes the workspace after row rollback and preserves rollback success if refresh fails", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    rollbackCompletedImportMock.mockResolvedValue({
+      token: "rollback-token-1",
+      rolled_back: 1,
+      skipped: 0,
+      errors: [],
+    });
+    reloadWorkspaceAfterDataReplaceMock.mockRejectedValue(new Error("store reload failed"));
+
+    await renderJsonImportSummary(importWithRollbackResult);
+    await fireEvent.click(screen.getByRole("button", { name: "Rollback imported rows" }));
+
+    expect(await screen.findByText("Row rollback complete: 1 rolled back, 0 skipped, 0 row errors.")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain("The row rollback completed, but the workspace did not refresh:");
+    expect((screen.getByRole("button", { name: "Rollback imported rows" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(reloadWorkspaceAfterDataReplaceMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not write while a native rollback confirmation is pending or declined", async () => {
+    let answer!: (value: boolean) => void;
+    const pending = new Promise<boolean>((resolve) => { answer = resolve; });
+    // The desktop plugin returns a Promise despite the DOM type declaration.
+    const native = window as unknown as { confirm(message: string): Promise<boolean> };
+    const dialog = vi.spyOn(native, "confirm").mockReturnValue(pending);
+    await renderJsonImportSummary(importWithRollbackResult);
+    const rollback = screen.getByRole("button", { name: "Rollback imported rows" });
+    await fireEvent.click(rollback);
+    expect(dialog).toHaveBeenCalledOnce();
+    expect((rollback as HTMLButtonElement).disabled).toBe(true);
+    expect(rollbackCompletedImportMock).not.toHaveBeenCalled();
+    answer(false);
+    await screen.findByText("Row rollback cancelled");
+    expect(rollbackCompletedImportMock).not.toHaveBeenCalled();
+    expect((rollback as HTMLButtonElement).disabled).toBe(false);
   });
 
   it("does not rollback imported rows when confirmation is cancelled", async () => {
@@ -1168,7 +1241,7 @@ describe("ImportExport component", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Restore pre-import backup" }));
 
     await waitFor(() => {
-      expect(validateLocalBackupMock).toHaveBeenCalledWith(backupPath);
+      expect(validateLocalBackupMock).toHaveBeenCalledWith("snapshot-grant");
     });
     expect(restoreLocalBackupToAppDataMock).not.toHaveBeenCalled();
     expect(screen.getByText("Pre-import backup restore cancelled")).toBeTruthy();
@@ -1190,11 +1263,46 @@ describe("ImportExport component", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Restore pre-import backup" }));
 
     await waitFor(() => {
-      expect(validateLocalBackupMock).toHaveBeenCalledWith(backupPath);
+      expect(validateLocalBackupMock).toHaveBeenCalledWith("snapshot-grant");
     });
-    expect(restoreLocalBackupToAppDataMock).toHaveBeenCalledWith(backupPath, true);
+    expect(restoreLocalBackupToAppDataMock).toHaveBeenCalledWith("snapshot-grant", true);
     expect(reloadWorkspaceAfterDataReplaceMock).toHaveBeenCalled();
     expect(screen.getByText("Pre-import backup restored to /app-data/900crm.db")).toBeTruthy();
+  });
+
+  it("keeps the grant on cancellation so the user can retry", async () => {
+    vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    validateLocalBackupMock.mockResolvedValue(backupValidation);
+    restoreLocalBackupToAppDataMock.mockResolvedValue({ database_path: "/app-data/900crm.db" });
+    await renderJsonImportSummary();
+    await fireEvent.click(screen.getByRole("button", { name: "Restore pre-import backup" }));
+    await screen.findByText("Pre-import backup restore cancelled");
+    await fireEvent.click(screen.getByRole("button", { name: "Restore pre-import backup" }));
+    await waitFor(() => expect(restoreLocalBackupToAppDataMock).toHaveBeenCalledWith("snapshot-grant", true));
+    expect(validateLocalBackupMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows reselect guidance when validation fails or the grant expires", async () => {
+    validateLocalBackupMock.mockRejectedValue(new Error("expired"));
+    await renderJsonImportSummary();
+    await fireEvent.click(screen.getByRole("button", { name: "Restore pre-import backup" }));
+    await screen.findByText(/To retry, open Settings/);
+    expect(screen.getByText(`Automatic pre-import backup created at ${backupPath}`)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Restore pre-import backup" })).toBeNull();
+    expect(restoreLocalBackupToAppDataMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps successful restore distinct from refresh failure and invalidates row undo", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    validateLocalBackupMock.mockResolvedValue(backupValidation);
+    restoreLocalBackupToAppDataMock.mockResolvedValue({ database_path: "/app-data/900crm.db" });
+    await renderJsonImportSummary(importWithRollbackResult);
+    reloadWorkspaceAfterDataReplaceMock.mockRejectedValueOnce(new Error("refresh failed"));
+    await fireEvent.click(screen.getByRole("button", { name: "Restore pre-import backup" }));
+    await screen.findByText("Pre-import backup restored to /app-data/900crm.db");
+    expect(screen.getByRole("alert").textContent).toContain("The backup was restored, but the workspace could not refresh");
+    expect(screen.queryByRole("button", { name: "Rollback imported rows" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Restore pre-import backup" })).toBeNull();
   });
 
   it("keeps the import summary visible when pre-import backup restore fails", async () => {
@@ -1214,5 +1322,7 @@ describe("ImportExport component", () => {
       );
     });
     expect(screen.getByText(`Automatic pre-import backup created at ${backupPath}`)).toBeTruthy();
+    expect(screen.getByText(/To retry, open Settings/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Restore pre-import backup" })).toBeNull();
   });
 });
