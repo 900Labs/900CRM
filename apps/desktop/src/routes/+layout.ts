@@ -1,10 +1,3 @@
-/**
- * +layout.ts — SvelteKit layout configuration for 900CRM.
- * Disable SSR and enable prerendering for Tauri desktop app.
- */
-
-/** Disable server-side rendering — Tauri runs entirely client-side. */
+// The static adapter writes the client-only index.html used by every desktop
+// hash route. Prerendering the root would generate a second copy at that path.
 export const ssr = false;
-
-/** Prerender at build time. */
-export const prerender = true;

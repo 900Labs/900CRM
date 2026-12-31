@@ -25,7 +25,7 @@ and [Ubuntu screen reader output](ACCEPTANCE.md#installed-workflow-checks).
 Verify [individual activity deletion](SLICE_8.md#schedule-several-follow-ups)
 in fresh installers before clearing that check.
 Complete the [device and account checks](ACCEPTANCE.md#still-needed) and
-repeat the [dependency review](ACCEPTANCE.md#dependency-review-on-2026-12-30)
+repeat the [dependency review](ACCEPTANCE.md#source-review-on-2026-12-31)
 before distribution.
 
 A draft GitHub prerelease `v0.9.0` now holds unsigned Windows and Linux

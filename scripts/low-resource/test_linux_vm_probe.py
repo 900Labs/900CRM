@@ -4,13 +4,58 @@ import importlib.util
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 PROBE_PATH = Path(__file__).with_name("linux-vm-probe.py")
 SPEC = importlib.util.spec_from_file_location("linux_vm_probe", PROBE_PATH)
 probe = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(probe)
+
+
+class OpenboxReadiness(unittest.TestCase):
+    supporting_window = "_NET_SUPPORTING_WM_CHECK(WINDOW) = 4194827"
+    empty_client_list = "_NET_CLIENT_LIST(WINDOW) ="
+
+    def test_waits_until_the_client_list_is_initialized(self):
+        wm = Mock()
+        wm.poll.return_value = None
+        ready = f"{self.empty_client_list}\n{self.supporting_window}"
+        with (
+            patch.object(probe, "run", side_effect=[self.supporting_window, ready]) as query,
+            patch.object(probe.time, "monotonic", side_effect=[100.0, 100.0, 100.25, 100.5]),
+            patch.object(probe.time, "sleep") as sleep,
+        ):
+            self.assertEqual(probe.require_openbox_ready(wm), 0.5)
+
+        self.assertEqual(query.call_count, 2)
+        query.assert_called_with("obxprop", "--root", "_NET_SUPPORTING_WM_CHECK",
+                                 "_NET_CLIENT_LIST", timeout=44.75)
+        sleep.assert_called_once_with(0.25)
+
+    def test_missing_client_list_fails_at_the_deadline(self):
+        wm = Mock()
+        wm.poll.return_value = None
+        with (
+            patch.object(probe, "run", return_value=self.supporting_window) as query,
+            patch.object(probe.time, "monotonic", side_effect=[100.0, 100.0, 145.0]),
+            patch.object(probe.time, "sleep"),
+            self.assertRaisesRegex(RuntimeError, r"client list before app launch \(status None\)"),
+        ):
+            probe.require_openbox_ready(wm)
+
+        query.assert_called_once()
+
+    def test_window_manager_exit_fails_before_querying_readiness(self):
+        wm = Mock()
+        wm.poll.return_value = 1
+        with (
+            patch.object(probe, "run") as query,
+            self.assertRaisesRegex(RuntimeError, r"client list before app launch \(status 1\)"),
+        ):
+            probe.require_openbox_ready(wm)
+
+        query.assert_not_called()
 
 
 class FilterObservation(unittest.TestCase):

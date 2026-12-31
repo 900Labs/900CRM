@@ -20,6 +20,28 @@ investigation. The December 30 packages predate the new activity deletion
 control. Use fresh packages for the [remaining device checks](#still-needed)
 and record their revision and hashes separately.
 
+### Source review on 2026-12-31
+
+These changes postdate the December 30 installers. Both production and
+full npm audits returned zero findings with [SvelteKit 3.1.1](https://github.com/advisories/GHSA-3r8g-jcqq-3p5j).
+The Vite plugin keeps imports used only in Svelte templates. The static
+adapter writes the single desktop entry point. Test a clean production
+build in both browser engines and open Day in the installed app before
+accepting a new package. A successful compilation alone missed a blank
+screen with an earlier plugin.
+
+The Rust and JavaScript [Tauri](https://github.com/advisories/GHSA-7gmj-67g7-phm9)
+versions now match at 2.11.1. The workspace uses
+[serde_with 3.21.0](https://github.com/advisories/GHSA-7gcf-g7xr-8hxj)
+and no longer resolves rand 0.7.3 or the yanked field-offset version.
+RustSec reported no vulnerability entries on either lockfile. The updater
+audit was clean. The workspace still has seven unmaintained crates and two
+soundness warnings. GTK 3 pins [glib 0.18](https://rustsec.org/advisories/RUSTSEC-2024-0429.html)
+and the locked desktop runtime requires
+[tao 0.35](https://rustsec.org/advisories/RUSTSEC-2026-0717.html).
+The first warning concerns a string iterator and the second concerns opening
+an X11 display. Recheck upstream fixes before distribution.
+
 ### Verified installer hashes
 
 Use only files from the packaging run above. Check SHA-256 before
@@ -134,6 +156,15 @@ three items. One wrapper timed out after collecting these values. The
 repeat verified the main window had regained focus before Alt+F4 and
 exited normally. Ubuntu still reported 87 with the same role assertions.
 
+**Ubuntu follow-up on December 31.** WebKitGTK 2.50.4 on Ubuntu 22.04
+returned the same incorrect role on standalone HTML links on x64 and ARM64.
+[WebKit corrected the role numbers](https://github.com/WebKit/WebKit/commit/a128ac0fce23e464d9238d06c363df624350835b).
+The same desktop package on Ubuntu 24.04 with WebKitGTK 2.52.6 reported
+role 88 and Orca generated all three link announcements. The broader
+Contacts check and normal close timed out on that system. This result
+only covers the focused link check. Use Debian 12 for screen reader
+testing while Ubuntu 22.04 awaits a corrected system package.
+
 **Rollback and shutdown.** On each distribution, two separate imports
 created two deals worth $40. Cancelling preserved the deals. Confirming
 row rollback cleared the imported items from Pipeline, Day and pending
@@ -226,6 +257,15 @@ after cancelling restore, passed database checks and exited normally.
 The environments differ in emulation, storage and system setup. Timings
 include accessibility queries and concurrent host load. These trials cannot
 isolate a cause or establish physical HDD performance.
+
+**Cold launch follow-up on December 31.** After a timeout, the X server
+reported a 1280 × 800 application window that the window manager had never
+displayed. Manually displaying it revealed the populated Day screen. That
+run still failed. In a separate cold run with the same package and data,
+the guest needed another 8.374 seconds to prepare Openbox. Starting the app
+after the desktop was ready displayed its window in 7.319 seconds and usable
+Day content in 27.755 seconds without intervention. This isolates a race in
+the test setup. It leaves the physical startup target open.
 
 ### Source checks on 2026-12-30
 
@@ -378,7 +418,7 @@ after a visual check of the rendered total.
 The production npm audit was clean. The full audit fell from 33 affected
 packages to three, with no critical findings. The high SvelteKit advisory
 concerns remote form processing. The app builds static assets with
-[`adapter-static`](../apps/desktop/svelte.config.js) and has no remote
+[`adapter-static`](../apps/desktop/vite.config.ts) and has no remote
 function handlers. Two low findings remain on cookie and the adapter chain.
 Review these again before distribution. The new [dependency gate](../.github/actions/audit-dependencies/action.yml)
 keeps production checks and adds critical development findings.

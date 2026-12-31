@@ -197,8 +197,8 @@ This section walks you through getting 900CRM running locally for development. P
 
 ### Prerequisites
 
-- **Node.js** [20.19+ on 20.x, 22.13+ on 22.x, or 24+](https://nodejs.org/) for the locked development tools
-  - Verify: `node --version` → `v20.x.x` or higher
+- **Node.js** [22.17+ on 22.x, or 24+](https://nodejs.org/) for the locked development tools
+  - Check the installed version with `node --version`.
 - **Rust stable 1.89 or later** — [rustup.rs](https://rustup.rs/)
   - Verify: `rustc --version` and `cargo --version`
 - **Git** — [git-scm.com](https://git-scm.com/)
@@ -292,7 +292,7 @@ The intended public release artifacts are:
 |---|---|---|---|
 | **Windows** | `.msi` or `.exe` installer | Windows 10 (1803+) | Publisher signing and native install checks pending |
 | **macOS** | `.dmg` disk image | macOS 11 Big Sur (Intel & Apple Silicon) | Deferred until Developer ID signing and notarization |
-| **Linux** | `.deb` and `.AppImage` | Ubuntu 22.04 / Debian 12 (glibc 2.35+) | New build target. The older draft requires glibc 2.39+. Native testing remains open. |
+| **Linux** | `.deb` and `.AppImage` | Ubuntu 22.04 / Debian 12 (glibc 2.35+) | New build target. For screen reader testing, use Debian 12 while [Ubuntu 22.04 reports incorrect link roles](docs/ACCEPTANCE.md#installed-workflow-checks). The old draft requires glibc 2.39+. |
 
 See [Release Readiness](docs/RELEASE.md) for the manual verification checklist,
 the guarded release-packaging workflow, generated checksums/SBOM metadata, and
@@ -389,9 +389,8 @@ Current implementation baselines are documented in [Data Model](docs/DATA_MODEL.
 │       │   ├── icons/            # App icons (all sizes)
 │       │   └── tauri.conf.json   # Tauri build configuration
 │       ├── package.json          # Desktop workspace scripts and deps
-│       ├── svelte.config.js
 │       ├── tsconfig.json
-│       └── vite.config.ts
+│       └── vite.config.ts        # SvelteKit, static adapter and Vite settings
 ├── crates/
 │   ├── crm-core/                 # Shared Rust CRM domain, storage, services
 │   │   └── src/

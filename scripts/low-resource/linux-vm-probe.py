@@ -83,8 +83,8 @@ def seed(path):
         print("Fixture: 51 contacts, 601 Lead deals, 10007 activities", flush=True)
 
 
-def run(*args, check=True):
-    return subprocess.run(args, check=check, text=True, capture_output=True, timeout=12).stdout.strip()
+def run(*args, check=True, timeout=12):
+    return subprocess.run(args, check=check, text=True, capture_output=True, timeout=timeout).stdout.strip()
 
 
 def emit_screenshot(name):
@@ -291,6 +291,24 @@ def selected_contact_only(items):
     return found
 
 
+def require_openbox_ready(wm):
+    # Openbox may publish the supporting window before initializing its client
+    # list. Wait for both before launching the app in a newly started desktop.
+    started = time.monotonic()
+    deadline = started + 45
+    while wm.poll() is None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        properties = run("obxprop", "--root", "_NET_SUPPORTING_WM_CHECK", "_NET_CLIENT_LIST",
+                         timeout=remaining)
+        if ("_NET_SUPPORTING_WM_CHECK(WINDOW) =" in properties
+                and "_NET_CLIENT_LIST(WINDOW) =" in properties):
+            return time.monotonic() - started
+        time.sleep(0.25)
+    raise RuntimeError(f"Openbox did not initialize its client list before app launch (status {wm.poll()})")
+
+
 def mapped_window(app, started):
     while True:
         window = run("xdotool", "search", "--onlyvisible", "--limit", "1", "--name", "^900CRM$", check=False)
@@ -309,9 +327,10 @@ def bootstrap():
     log = Path.home() / "bootstrap.log"
     with log.open("w") as output:
         wm = subprocess.Popen(["openbox"], stdout=output, stderr=subprocess.STDOUT)
-        time.sleep(1)
-        app = subprocess.Popen(["ninehundredcrm"], stdout=output, stderr=subprocess.STDOUT)
+        app = None
         try:
+            print(f"bootstrap_openbox_ready_wait_s={require_openbox_ready(wm):.3f}", flush=True)
+            app = subprocess.Popen(["ninehundredcrm"], stdout=output, stderr=subprocess.STDOUT)
             path = Path(os.environ["XDG_DATA_HOME"]) / "com.900labs.crm/900crm.db"
             end = time.monotonic() + 90
             while time.monotonic() < end and app.poll() is None:
@@ -323,7 +342,7 @@ def bootstrap():
             else:
                 raise RuntimeError("The installed package did not initialize a blank schema 18 database")
         finally:
-            if app.poll() is None:
+            if app is not None and app.poll() is None:
                 app.terminate()
                 app.wait(timeout=10)
             wm.terminate()
@@ -554,6 +573,7 @@ def measure(test_restore):
             pyatspi.Registry.getDesktop(0)
             time.sleep(1)
             require_idle_desktop()
+            print(f"openbox_ready_wait_s={require_openbox_ready(wm):.3f}", flush=True)
             started = time.monotonic()
             app = subprocess.Popen(["ninehundredcrm"], stdout=app_output, stderr=subprocess.STDOUT)
             metrics["app_pid"] = app.pid

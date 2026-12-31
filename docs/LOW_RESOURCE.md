@@ -218,6 +218,12 @@ audio was available and any pause between focus and typing.
 
 ### Reading native memory
 
+Wait for Openbox to advertise its window manager and client list before
+starting the launch timer. Record this desktop setup time separately. A
+missing window manager is a setup failure. Keep the 150-second application
+deadline and preserve failed samples. Never force a window to appear during
+a scored run. See the [startup comparison](ACCEPTANCE.md#installed-startup-and-memory).
+
 The guest checks that no earlier 900CRM or WebKit process is still active
 before launch. It records the launched app's process ID and rejects a
 second app. A complete reading requires positive PSS from that app,
