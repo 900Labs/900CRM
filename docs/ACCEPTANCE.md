@@ -8,22 +8,189 @@ testing restore or merge.
 
 ## Unsigned 0.10.0 candidate
 
-Features remain frozen. Use [`eb284877`](https://github.com/900Labs/900CRM/commit/eb28487782a5a8c4ef6d2d9443447a36fb7b2913)
-for [unsigned packaging](https://github.com/900Labs/900CRM/actions/runs/52652796060)
-and [Windows acceptance](https://github.com/900Labs/900CRM/actions/runs/52652823785).
-The [release guide](RELEASE.md) explains why the December 29 kit was withdrawn
-from testing. The same filenames appear in both builds.
+Features remain frozen. Use only the four files below from
+[unsigned packaging](https://github.com/900Labs/900CRM/actions/runs/52995628599)
+at [`abea3d36`](https://github.com/900Labs/900CRM/commit/abea3d3602a3dcb2f8f67cf59a865af6ac077f72).
+Earlier December 29, 30 and 31 builds have the same version and filenames.
+Compare SHA-256 before installation. Keep upgrade fixtures separate.
 
-**Hold for release.** The [populated startup check](#installed-startup-and-memory)
-and [Ubuntu screen reader check](#installed-workflow-checks) still need
-investigation. The December 30 packages predate the new activity deletion
-control. Use fresh packages for the [remaining device checks](#still-needed)
-and record their revision and hashes separately.
+**Hold for release.** Complete the [device, account and language checks](#still-needed).
+Confirm [screen reader output by package](#screen-reader-checks-on-december-31),
+performance on a 4 GB computer with
+a mechanical disk and original installer upgrades on Windows 10.
+The test packages have no verified publisher signature. The signed updater
+is disabled. No release draft was requested.
+
+### Verified installer hashes
+
+| Package | SHA-256 |
+|---|---|
+| `900CRM_0.10.0_amd64.AppImage` | `272e90c2264af99262ab748e23793376b981b833a55fdb3c64c68ca9eccaff32` |
+| `900CRM_0.10.0_amd64.deb` | `dda637b5f7dbcbdbacf980db20b8afa73d8f7493ef401c427e23d2daa170b42b` |
+| `900CRM_0.10.0_x64-setup.exe` | `f3116e2279cfe6ac1f3cb116e6f8be555bc1c552d232e4cae679d17d57ddca75` |
+| `900CRM_0.10.0_x64_en-US.msi` | `b0958b471fd8d032f8d7b3e05efdbce069643a0f3341fb254279e617096eb0f8` |
+
+Both platform archives passed digest, package, metadata, checksum and
+software bill of materials checks against the same source revision.
+
+### Installed checks on December 31
+
+[All 26 Windows jobs](https://github.com/900Labs/900CRM/actions/runs/52995657351)
+passed. The 24 installer scenarios ran on Windows Server 2025 build 26100
+with WebView2 158.0.4370.61.
+All 24 receipts matched their installer hashes and source revision.
+Each format passed fresh use, protection, encryption, contacts, drafts,
+board, transfer, exchange, rollback, backup, printing and upgrade.
+Uninstall preserved the test workspace. Sixteen English and Arabic PDFs
+passed content and margin checks on all 64 pages with background graphics
+both on and off.
+
+Both installers included the dependency notices and the 900 Labs metadata.
+The extracted x64 executables differed only in their installer markers.
+The old and new MSIs share the per-machine scope and upgrade code with different product codes.
+The [MSI](https://github.com/900Labs/900CRM/actions/runs/52995657351/job/164099066272)
+and [EXE](https://github.com/900Labs/900CRM/actions/runs/52995657351/job/164099066435)
+upgrades used installers rebuilt from the 0.9.0 tag and a synthetic
+schema 10 workspace created by the original core. The exact draft files
+still need separate device tests.
+
+The [Windows MSI](https://github.com/900Labs/900CRM/actions/runs/52995657351/job/164099066396)
+and [EXE](https://github.com/900Labs/900CRM/actions/runs/52995657351/job/164099066639)
+passed the single-task deletion exercise. On installed Debian 12, Escape
+restored focus without changing any record. Confirming deleted February 29
+only. January 31 and March 31 retained their IDs, times and contact and
+deal links after restart. SQLite integrity and foreign-key checks passed.
+
+[Hosted Linux](https://github.com/900Labs/900CRM/actions/runs/52995628599/job/164092355894)
+launched the installed Debian package and extracted AppImage on Ubuntu
+22.04 and Debian 12. The executable required glibc 2.34.
+
+Two offline virtual desktops also exercised direct FUSE launches on
+Ubuntu 22.04 and Debian 12. Eight candidate starts and two starts of the
+internal December 14 baseline mounted without elevated privileges,
+closed and unmounted cleanly. The same task survived replacement and
+removal on each system. That baseline already used schema 18. Two of
+the eight candidate launches, one per system, migrated a schema 10 sample to 18.
+The contact, deal and activity retained their links after removal.
+
+On Ubuntu 24.04 the original 0.9.0 Linux packages stopped during
+notification initialization before creating a workspace. The installed
+Debian package and extracted AppImage both migrated a separately prepared
+schema 10 workspace to 18. Records, links, search and French preferences
+survived relaunch. Removal retained the workspace.
+
+### Offline desktop workflows on December 31
+
+On emulated Ubuntu 22.04 and Debian 12, eight English and Arabic PDFs
+passed all 32 pages of checks for line order, totals, terms, white margins
+and exclusion of private deal text.
+
+On both systems the installed Debian package upgraded an encrypted
+workspace from the internal December 14 build. The app lock and database
+encryption survived a GNOME Keyring restart. Each wrong credential failed
+independently. The retry delay persisted across restarts. Disabling app
+lock left the database encrypted. Cancelling an import rollback preserved
+the deals and confirming removed them. When a database reader blocked
+restore, both imported deals remained intact after the failed restore and shutdown.
+
+Both installations sent one timed reminder to a local desktop notification
+recorder. Neither sent a duplicate on the next poll. The Ubuntu test closed
+normally. On Debian, Alt+F4 timed out after 45 seconds and the test runner
+stopped the process. This test ran without the HTML example below.
+A fresh Debian installation delivered one reminder, closed normally and
+passed database integrity and foreign-key checks.
+Verify visible notifications and immediate shutdown on physical desktops.
+
+On Debian 12 the app closed normally in 12 ordinary trials, three after
+printing and one after a restore. Two separate sidebar checks returned
+the correct roles but timed out on Alt+F4. A diagnostic reproduced the
+timeout after opening and closing a second window with an HTML example.
+The app still answered accessibility queries and closed normally through
+the window manager in 43 ms. With only the app open, Alt+F4 closed it in
+68 ms. Both databases passed integrity and foreign-key checks. The shortcut
+failure remains unexplained. Repeat these checks on a physical desktop.
+
+On Debian, local TLS services received one confirmed SMTP submission
+and two distinct CalDAV events. IMAP preserved read flags. Cancellation,
+a duplicate event, an explicit retry and credential checks after restart
+passed. The installed app also exported a Pocket page and synthetic
+snapshot. Chromium and WebKit at 375 px generated returns without network
+requests. The actual Chromium download imported once, replay added
+nothing and the stored call retained its contact link after restart. The
+original task stayed open. Real providers and phone file pickers remain unverified.
+
+### Screen reader checks on December 31
+
+**Contacts and Leads.** The installed Debian package exposed all nine
+Contacts columns and eight Leads columns to AT-SPI on Ubuntu 22.04 and
+24.04. Each test read individual cells, reversed the two contacts by name,
+opened the right record with Enter, Space and a click in another cell, and
+closed normally. Orca generated the name and button role on focus. On
+Ubuntu 22.04 the first speech check timed out reading the live log. A
+repeat verified each utterance within its original focus window after the
+log flushed. Debian 12 also returned the correct name, health and next
+follow-up in one row before and after filtering.
+
+**Sidebar roles remain open.** The package format matters. Both packages
+exposed the migrated contact through the table API on Ubuntu 24.04, but
+only the Debian package reported the expected link and row roles there.
+
+| Desktop and package | WebKitGTK loaded | Accessibility result |
+|---|---|---|
+| Ubuntu 22.04, installed Debian package | System 2.50.4 | Sidebar links appeared as forms and headings as document frames. Orca announced the names without “link”. |
+| Ubuntu 24.04, installed Debian package | System 2.52.6 | Links and headings had the correct roles. Orca announced all three links. |
+| Ubuntu 24.04, extracted AppImage | Bundled 2.50.4 | The probe read cells by coordinate. Sidebar links appeared as forms and a row as an input method window. Orca speech still needs testing. |
+
+Standalone HTML links showed the same mismatch on Ubuntu 22.04.
+The [WebKit correction](https://github.com/WebKit/WebKit/commit/a128ac0fce23e464d9238d06c363df624350835b)
+restores a missing role value. The AppImage also supplies accessibility
+libraries, so a system update alone cannot establish that the bundle
+works. Retest both formats with a corrected runtime on physical desktops.
+
+The installed Debian package passed the broader Contacts, Pipeline,
+restore cancellation and focus checks on both Ubuntu releases. Separate
+virtual audio captures on Ubuntu 22.04 and Debian 12 contained non-silent
+samples. The Ubuntu debug log included invalid text bytes, so the complete
+utterance count is uncertain. Check intelligibility on physical speakers.
+
+### Cold starts on December 31
+
+A [diagnostic run](#installed-startup-and-memory) showed a window manager
+readiness gap. The other timeouts lacked pre-launch readiness data.
+The probe now waits for Openbox to report its window manager and
+client list before launching the app.
+Desktop setup took 8.72 and 8.75 seconds. The 150-second application
+deadline stayed in place. Neither run needed manual intervention.
+
+Two fresh offline Debian 12 guests used two virtual CPUs, 4 GiB RAM,
+100 IOPS and 12 MiB/s per disk. Both opened the same test data with
+51 contacts, 601 deals and 10,007 activities. Both passed backup, restore
+cancellation, database integrity and shutdown checks.
+
+| Measurement | First boot | Second boot | Engineering target |
+|---|---:|---:|---:|
+| Window visible | 7.38 s | 7.42 s | Record separately |
+| Day usable | 25.40 s | 26.46 s | Under 5 s |
+| Open Contacts | 3.05 s | 3.59 s | Under 1 s |
+| Filter Contacts | 2.02 s | 2.37 s | Under 0.30 s |
+| Open Pipeline | 3.54 s | 4.22 s | Under 1 s |
+| Filter Pipeline | 3.69 s | 4.06 s | Under 0.30 s |
+| Peak combined app and WebKit PSS | 343.2 MB | 342.6 MB | Under 500 MB |
+
+Five timings missed their targets in each run. These measurements include
+CPU emulation and accessibility queries. The probe now reads individual
+cells on the same row. Repeat the timings on physical machines
+using the [low-resource procedure](LOW_RESOURCE.md#desktop-targets).
 
 ### Source review on 2026-12-31
 
-These changes postdate the December 30 installers. Both production and
-full npm audits returned zero findings with [SvelteKit 3.1.1](https://github.com/advisories/GHSA-3r8g-jcqq-3p5j).
+All five [main CI jobs](https://github.com/900Labs/900CRM/actions/runs/52995600108)
+passed. Local verification covered 20 preflight stages, 467 frontend tests,
+35 Linux probe and report tests, and 230 compiled Chromium and WebKit
+cases. At 4× and 6× CPU slowdown all 30 cases passed. Comparing the 58
+medians with the source tree used for `cbab2170` produced no warnings.
+
+Both production and full npm audits returned zero findings with [SvelteKit 3.1.1](https://github.com/advisories/GHSA-3r8g-jcqq-3p5j).
 The Vite plugin keeps imports used only in Svelte templates. The static
 adapter writes the single desktop entry point. Test a clean production
 build in both browser engines and open Day in the installed app before
@@ -40,12 +207,30 @@ soundness warnings. GTK 3 pins [glib 0.18](https://rustsec.org/advisories/RUSTSE
 and the locked desktop runtime requires
 [tao 0.35](https://rustsec.org/advisories/RUSTSEC-2026-0717.html).
 The first warning concerns a string iterator and the second concerns opening
-an X11 display. Recheck upstream fixes before distribution.
+an X11 display. The remaining GitHub alert concerns
+glib. [Dependabot](https://github.com/900Labs/900CRM/actions/runs/52983301006)
+could resolve only 0.18.5 with the current GTK dependencies.
+Recheck both warnings and the locked versions before distribution.
 
-### Verified installer hashes
+## Superseded first December 31 build
 
-Use only files from the packaging run above. Check SHA-256 before
-installation. Keep the 0.9.0 upgrade fixtures separate from this build.
+The [earlier packages](https://github.com/900Labs/900CRM/actions/runs/52983317195)
+at `cbab2170` passed [Windows acceptance](https://github.com/900Labs/900CRM/actions/runs/52983354727).
+The same build exposed Contacts rows as buttons. On Ubuntu 24.04, table
+queries returned only the header. On Ubuntu 22.04, the first data row
+returned no cells by coordinate. Tab could still reach and open a contact.
+A standalone table reproduced the problem. [PR #197](https://github.com/900Labs/900CRM/pull/197)
+keeps the native row and places the button in the name cell.
+
+## Superseded December 30 build
+
+The following measurements and hashes belong to [`eb284877`](https://github.com/900Labs/900CRM/commit/eb28487782a5a8c4ef6d2d9443447a36fb7b2913)
+from [packaging](https://github.com/900Labs/900CRM/actions/runs/52652796060)
+and [Windows acceptance](https://github.com/900Labs/900CRM/actions/runs/52652823785).
+This build predates individual activity deletion and the dependency updates.
+Keep its results for comparison only.
+
+### Historical installer hashes from December 30
 
 | Package | SHA-256 |
 |---|---|
@@ -220,8 +405,8 @@ other two pending. The database passed integrity and foreign-key checks.
 The December 30 desktop could not delete one occurrence. The updated
 [browser tests](../e2e/recurrence.smoke.spec.ts) use the Day and List controls
 with simulated storage. They check cancellation, recovery from a failed
-delete and persistence of both adjacent tasks after a reload. Repeat the
-[deletion check](SLICE_8.md#schedule-several-follow-ups) in fresh installers.
+delete and persistence of both adjacent tasks after a reload. See the
+[installed checks](#installed-checks-on-december-31) for the replacement build.
 
 ### Installed startup and memory
 
@@ -542,6 +727,7 @@ Use [the workflow guide](SLICE_8.md) and a disposable workspace.
 
 | Check | Expected result |
 |---|---|
+| Browse Contacts and Leads | Use two leads with different organizations. Read each name and organization using a screen reader’s table commands, reverse the sort and check again. Tab to each name once. Open a record using Enter, Space and a click in another cell in separate trials. |
 | Repeat a monthly task | Start on January 31, 2028 at 09:30. Check February 29 and March 31 at the same local time. Complete February and reopen the other two. Check links and reminders. In List, [delete February only](SLICE_8.md#schedule-several-follow-ups). Cancel once, verify all three remain, then confirm. Restart and check the January and March dates, links and pending status. |
 | IMAP and SMTP | With an authorized test mailbox, fetch headers without changing read status. Cancel an outgoing review, then send one confirmed message to another controlled address. Verify receipt once and check that credentials are absent after restart. |
 | CalDAV | Use a disposable HTTPS collection. Publish a date and a timed activity, confirm local rendering and verify repeat publication leaves the first copy intact. Try cancelling before publication. |
@@ -1501,7 +1687,7 @@ verified the AMD64 application and libraries, version resources, notices,
 installer plugins and uninstaller. Vendored OpenSSL metadata retains
 temporary build directory names. The executable check found no home
 directory markers. The cross-build had no MSI. Use the
-[December 29 candidate](#unsigned-0100-candidate) for device testing.
+[current candidate](#unsigned-0100-candidate) for device testing.
 The setup filename is the same across builds, so verify the hash first.
 
 **Linux upgrade baseline.** The executables from the original draft’s
@@ -1661,9 +1847,12 @@ records only. Stop if the operating system blocks an unsigned installer.
    the first launch before restoring the workday sample. Restart with
    the populated sample and time the first visible window. Keep failed
    attempts alongside later successes. These steps check ordinary use.
-   The [lab exercise](#installed-startup-and-memory) adds more rows.
-   Listen for link roles in Orca and the cancellation and warning after a
-   restore is cancelled. Check a timed reminder appears on screen.
+   The [lab exercise](#cold-starts-on-december-31) adds more rows.
+   Check sidebar link, heading and table row roles in Orca for each package.
+   Check that a timed reminder appears on screen.
+   Listen for the cancellation and warning after a restore is cancelled.
+   Try Alt+F4 immediately afterward. Repeat with another window opened
+   and closed first. Record whether the app still responds if the shortcut fails.
 3. **Two computers and a printer.** Transfer the synthetic workspace in both
    directions on real USB storage. Check conflicts and tag removal. Print
    the English and Arabic quotes on paper. Use an 800-pixel-wide dark window

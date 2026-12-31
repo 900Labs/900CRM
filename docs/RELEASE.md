@@ -12,21 +12,24 @@ current-vs-remaining assessment, see
 
 Feature development is frozen for the unsigned Windows and Linux candidate
 at version `0.10.0`, schema 18. Use the [candidate record](ACCEPTANCE.md#unsigned-0100-candidate)
-to identify the build. Retire the December 29 packages. The Linux build used
-zbus 6.9.0 for notifications and credential storage. The new lockfile uses
-6.10.0 for [RUSTSEC-2026-0740](https://github.com/RustSec/advisory-db/blob/main/crates/zbus/RUSTSEC-2026-0740.md).
+to identify the build at `abea3d36`. Retire the earlier December 29 and
+December 30 packages. The first used zbus 6.9.0 before the fix for
+[RUSTSEC-2026-0740](https://github.com/RustSec/advisory-db/blob/main/crates/zbus/RUSTSEC-2026-0740.md).
+The second predates the activity deletion and dependency changes.
+The first December 31 build, `cbab2170`, also predates the Contacts table fix.
 The filenames and app version have stayed the same. Verify the SHA-256
 against the current record before installing.
 
 The candidate is for testing only. The signed updater remains off.
 The 900 Labs name in installer metadata does not establish a verified publisher.
-Hold release while investigating [first launch on a disk-limited guest](ACCEPTANCE.md#installed-startup-and-memory)
-and [Ubuntu screen reader output](ACCEPTANCE.md#installed-workflow-checks).
-Verify [individual activity deletion](SLICE_8.md#schedule-several-follow-ups)
-in fresh installers before clearing that check.
-Complete the [device and account checks](ACCEPTANCE.md#still-needed) and
-repeat the [dependency review](ACCEPTANCE.md#source-review-on-2026-12-31)
-before distribution.
+Both [cold starts](ACCEPTANCE.md#cold-starts-on-december-31) displayed the
+window, but five latency targets still need physical measurements.
+[Deleting one scheduled task](ACCEPTANCE.md#installed-checks-on-december-31)
+passed on installed Windows and Debian.
+Before distribution, verify [screen reader output by package](ACCEPTANCE.md#screen-reader-checks-on-december-31),
+complete the
+[device and account checks](ACCEPTANCE.md#still-needed) and repeat the
+[dependency review](ACCEPTANCE.md#source-review-on-2026-12-31).
 
 A draft GitHub prerelease `v0.9.0` now holds unsigned Windows and Linux
 packages from [run 31685003675](https://github.com/900Labs/900CRM/actions/runs/31685003675)
@@ -36,6 +39,11 @@ before the first window at a notification configuration error. The
 [launch correction](https://github.com/900Labs/900CRM/commit/c85c1f0)
 postdates the draft. Do not distribute those files or use them to create
 a test workspace.
+
+Check which WebKitGTK version each package actually loads. On Ubuntu
+24.04 the Debian package used the system library and passed the sidebar
+role check. The extracted AppImage used its bundled library and reported
+links as forms. Upgrading the host alone leaves this risk open.
 
 The current workflow links new Linux builds in an `ubuntu:22.04`
 container with glibc 2.35 and WebKitGTK 4.1. Verify installation and launch

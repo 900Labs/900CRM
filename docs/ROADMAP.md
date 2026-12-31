@@ -4,7 +4,7 @@ Last updated 2026-12-31
 
 Features are frozen for the unsigned `0.10.0` release candidate. The existing Windows and Linux draft still contains `0.9.0`.
 
-Verify [deleting one occurrence](SLICE_8.md#schedule-several-follow-ups) on fresh Windows and Linux packages.
+Use the [December 31 installers](ACCEPTANCE.md#verified-installer-hashes) for testing only.
 
 The speed/UX/older-machine plan lives in [PRODUCT_ROADMAP.md](PRODUCT_ROADMAP.md).
 This file stays the v1.0 release and signing checklist.
@@ -23,11 +23,12 @@ Rust checks and tests on Ubuntu, Windows and macOS. The Linux smoke job
 builds a debug `.deb`.
 
 Use the [candidate record](ACCEPTANCE.md#unsigned-0100-candidate) for the exact revision and test scope.
-Use the replacement for the December 29 build. Investigate
-[startup with a populated workspace](ACCEPTANCE.md#installed-startup-and-memory)
-and repeat the [dependency review](ACCEPTANCE.md#source-review-on-2026-12-31).
+The [installed task deletion tests](ACCEPTANCE.md#installed-checks-on-december-31)
+passed. Both [cold launches](ACCEPTANCE.md#cold-starts-on-december-31)
+displayed the populated workspace. Five guest timings still exceeded their
+targets. Recheck the [dependency warnings](ACCEPTANCE.md#source-review-on-2026-12-31).
 Keep Windows 10, original Windows draft upgrades,
-[Debian shutdown](ACCEPTANCE.md#debian-12-observations-to-reproduce), Ubuntu screen reader output,
+[Debian shutdown](ACCEPTANCE.md#debian-12-observations-to-reproduce), [Linux screen reader output by package](ACCEPTANCE.md#screen-reader-checks-on-december-31),
 [provider and phone tests](ACCEPTANCE.md#slice-8-checks) and
 [physical performance checks](PIPELINE_LOAD.md) open until verified on the candidate.
 
