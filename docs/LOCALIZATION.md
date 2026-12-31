@@ -24,7 +24,7 @@ consent. The standalone phone page is English only.
 ## Navigation and keyboard review
 
 The 0.10.0 review page identifies each decision and comment by its string
-key for screen readers. Each dictionary contains 1,234 entries. Search the
+key for screen readers. Each dictionary contains 1,236 entries. Search the
 **All strings** list for `nav.skipToContent`, `commandPalette.`, `shortcuts.`
 and `contacts.activityTimeline`. Twelve labels in these groups still match
 English in Bengali, Spanish, French, Hausa, Hindi, Brazilian Portuguese,

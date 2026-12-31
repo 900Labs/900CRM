@@ -1,10 +1,10 @@
 # Release Roadmap
 
-Last updated 2026-12-30
+Last updated 2026-12-31
 
 Features are frozen for the unsigned `0.10.0` release candidate. The existing Windows and Linux draft still contains `0.9.0`.
 
-Resolve the [missing desktop action for one occurrence](SLICE_8.md#schedule-several-follow-ups) before claiming that workflow passed.
+Verify [deleting one occurrence](SLICE_8.md#schedule-several-follow-ups) on fresh Windows and Linux packages.
 
 The speed/UX/older-machine plan lives in [PRODUCT_ROADMAP.md](PRODUCT_ROADMAP.md).
 This file stays the v1.0 release and signing checklist.

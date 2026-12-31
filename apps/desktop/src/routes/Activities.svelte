@@ -73,6 +73,7 @@
   let statusFilter = $state<ActivityStatus | ''>('');
   let bucketFilter = $state<ActivityDueBucket | ''>('');
   let reschedulingActivityId = $state<string | null>(null);
+  let deletingActivity = $state(false);
   let customFieldDefinitions = $state<CustomFieldDefinition[]>([]);
   let selectedCustomFieldDefId = $state('');
   let customFieldQuery = $state('');
@@ -531,6 +532,37 @@
       await activityStore.markIncomplete(activity.id);
     } else {
       await activityStore.markComplete(activity.id);
+    }
+  }
+
+  async function deleteOneActivity(activity: Activity) {
+    if (deletingActivity) return;
+    deletingActivity = true;
+    const opener = document.activeElement;
+    const workspace = activityStore.activityWorkspaceVersion;
+    const version = activityStore.activityRefreshVersion;
+    const route = currentHashPath();
+    let deleted = false;
+    try {
+      const due = activity.dueDate ? formatActivityDue(activity.dueDate, calendarLocale) : t('activities.noDueDate');
+      const confirmed = await recordConfirmation.ask(t('recurrence.confirmDelete', { subject: activity.subject, due }));
+      if (!confirmed || workspace !== activityStore.activityWorkspaceVersion ||
+          version !== activityStore.activityRefreshVersion || route !== currentHashPath()) return;
+      await activityStore.deleteActivity(activity.id);
+      deleted = true;
+    } catch {
+      // The store reports deletion errors.
+    } finally {
+      deletingActivity = false;
+      await tick();
+      if (workspace === activityStore.activityWorkspaceVersion && route === currentHashPath() &&
+          (document.activeElement === document.body || document.activeElement === opener)) {
+        if (!deleted && opener instanceof HTMLButtonElement && opener.isConnected && !opener.disabled) {
+          opener.focus({ preventScroll: true });
+        } else {
+          document.getElementById(`activity-view-${viewMode}`)?.focus();
+        }
+      }
     }
   }
 
@@ -1260,6 +1292,8 @@
         {revealActivityId}
         linkIndex={activityLinkIndex}
         {watchActivityLinks}
+        {deleteOneActivity}
+        {deletingActivity}
         loading={activityLoading}
       >
         {#snippet empty()}
@@ -1562,6 +1596,9 @@
                         />
                       </label>
                       {@render completionButton(activity)}
+                      <button class="btn btn-ghost btn-sm" type="button"
+                        aria-label={t('recurrence.deleteNamed', { subject: activity.subject, due: activity.dueDate ? formatActivityDue(activity.dueDate, calendarLocale) : t('activities.noDueDate') })}
+                        disabled={deletingActivity} onclick={() => deleteOneActivity(activity)}>{t('common.delete')}</button>
                     </div>
                   </li>
                 {/each}

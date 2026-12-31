@@ -1269,6 +1269,8 @@
     "packageError": "यह फ़ाइल अधूरी, क्षतिग्रस्त या असमर्थित 900CRM ट्रांसफ़र प्रारूप में है।"
   },
   "recurrence": {
+    "deleteNamed": "{subject}, {due} हटाएँ",
+    "confirmDelete": "“{subject}” ({due}) हटाएँ? केवल यह गतिविधि हटेगी।",
     "repeat": "दोहराएँ",
     "none": "दोहराएँ नहीं",
     "daily": "प्रतिदिन",

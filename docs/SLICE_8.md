@@ -13,9 +13,11 @@ the first activity and must be between 2 and 52. Check the first and last
 dates before saving.
 
 Each entry is independent. Completing or rescheduling one leaves the others
-alone. **The desktop has no control for deleting an individual occurrence.**
-The [browser test](../e2e/recurrence.smoke.spec.ts) invokes a simulated
-delete command directly. Keep that desktop check open.
+alone. To remove one entry, open **Day** or **List** and choose **Delete**
+on its row. Check the subject and due date before confirming. **Cancel** or
+Escape keeps the entry. Only the selected activity is deleted.
+The December 30 installers predate this control.
+
 A monthly series starting January 31 uses the last available day in February
 and returns to March 31. Leave the time blank for all-day work.
 

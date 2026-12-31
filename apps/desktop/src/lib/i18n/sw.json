@@ -1269,6 +1269,8 @@
     "packageError": "Faili hii haijakamilika, imeharibika au inatumia umbizo la uhamisho la 900CRM lisilotumika."
   },
   "recurrence": {
+    "deleteNamed": "Futa {subject}, {due}",
+    "confirmDelete": "Ufute “{subject}” ({due})? Shughuli hii pekee ndiyo itafutwa.",
     "repeat": "Rudia",
     "none": "Usirudie",
     "daily": "Kila siku",

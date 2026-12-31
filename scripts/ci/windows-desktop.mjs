@@ -288,9 +288,9 @@ async function main() {
         });
       }
       if (phase === 'drafts') {
-        await check('unsaved changes survive stage changes, paging and shortcuts', async () => {
+        await check('drafts survive edits and a confirmed deletion removes just one monthly task', async () => {
           const { runDrafts } = await import('./windows-drafts.mjs');
-          return runDrafts(page);
+          return runDrafts(page, session);
         });
       }
       if (phase === 'contacts') {

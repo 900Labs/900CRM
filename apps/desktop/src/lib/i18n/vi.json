@@ -1269,6 +1269,8 @@
     "packageError": "Tệp này chưa hoàn chỉnh, bị hỏng hoặc dùng định dạng chuyển 900CRM không được hỗ trợ."
   },
   "recurrence": {
+    "deleteNamed": "Xóa {subject}, {due}",
+    "confirmDelete": "Xóa “{subject}” ({due})? Chỉ hoạt động này sẽ bị xóa.",
     "repeat": "Lặp lại",
     "none": "Không lặp lại",
     "daily": "Hàng ngày",
