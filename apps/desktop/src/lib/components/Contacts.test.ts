@@ -73,9 +73,12 @@ it('prioritizes the filtered page and cancels the previous insight cursor while 
   expect(commands()).not.toContain('list_contact_duplicate_page');
 
   const search = screen.getByRole('searchbox', { name: 'contacts.search' });
-  const currentRow = table.getByText('Ada').closest('tr');
+  const nameButton = table.getByRole<HTMLButtonElement>('button', { name: 'Ada' });
+  const currentRow = nameButton.closest('tr');
+  expect(nameButton.disabled).toBe(false);
   await fireEvent.input(search, { target: { value: 'Ada' } });
   expect(currentRow?.closest('tbody')?.inert).toBe(true);
+  expect(nameButton.disabled).toBe(true);
   expect(currentRow?.closest('table')?.getAttribute('aria-busy')).toBe('true');
   await act(() => originalInsights.resolve(insight('Ada', 'Obsolete follow-up', 'discarded-cursor')));
   expect(commands().slice(4)).toEqual(['list_contacts']);
@@ -84,6 +87,7 @@ it('prioritizes the filtered page and cancels the previous insight cursor while 
   expect(await table.findByText('contacts.workspace.healthOnTrack')).toBeTruthy();
   expect(table.getByText('Ada').closest('tr')).toBe(currentRow);
   expect(currentRow?.closest('tbody')?.inert).toBe(false);
+  expect(nameButton.disabled).toBe(false);
   expect(currentRow?.closest('table')?.getAttribute('aria-busy')).toBe('false');
   expect(table.getByText('Current follow-up')).toBeTruthy();
   expect(table.queryByText('Ben')).toBeNull();

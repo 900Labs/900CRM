@@ -203,6 +203,13 @@ After filtering Contacts, the probe finds the current table on each
 attempt. It requires exactly one fixture row with the expected health
 and follow-up, and rejects incomplete traversals. A single visible
 match with details still loading cannot pass.
+For native rows, read the name button and the Health and Next follow-up
+cells at the same row index. Verify that the row still belongs to that
+contact. For older packages that expose a single button for the entire
+row, check the combined label inside the Contacts table. Use the same
+probe for both packages and record which markup each used. The observation
+time can change when a screen reader needs more table queries.
+
 Set `CRM_VM_TEST_RESTORE=1` for the additional backup and restore cancellation
 exercise. It makes a change after the backup and checks that cancellation
 preserves the newer data. Review the process exit status and

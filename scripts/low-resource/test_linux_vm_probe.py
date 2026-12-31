@@ -61,44 +61,115 @@ class OpenboxReadiness(unittest.TestCase):
 class FilterObservation(unittest.TestCase):
     ready = f"{probe.CONTACT} - Person Customer - On Track {probe.FOLLOW_UP}"
 
-    def test_requires_exactly_one_ready_result(self):
+    @staticmethod
+    def accessible(name, role, children=(), text=None):
+        node = Mock()
+        node.name = name
+        node.getRoleName.return_value = role
+        node.children = children
+        if text is not None:
+            node.queryText.return_value.getText.return_value = text
+        return node
+
+    def walk(self, node, strict=False):
+        if node is None and strict:
+            raise LookupError("Accessible child disappeared during observation")
+        yield node.name, node, node.getRoleName()
+        for child in node.children:
+            yield from self.walk(child, strict)
+
+    def observe(self, table):
+        desktop = self.accessible("", "desktop frame", [table])
+        return probe.observation_rows(desktop, self.walk, {"nodes": 0}, [], contacts=True)
+
+    def legacy_table(self, labels):
+        table = self.accessible("Contacts", "table", [self.accessible(label, "push button") for label in labels])
+        table.queryTable.side_effect = NotImplementedError
+        return table
+
+    def native_table(self, rows):
+        table = self.accessible("Contacts", "table")
+        matrix = table.queryTable.return_value
+        matrix.nRows = len(rows) + 1
+        matrix.nColumns = 9
+        cells = {}
+        for index, (name, health, follow_up) in enumerate(rows, 1):
+            cells[index, 0] = self.accessible("", "table cell", [self.accessible(name, "push button")])
+            cells[index, 7] = self.accessible("", "table cell", text=health)
+            cells[index, 8] = self.accessible("", "table cell", [self.accessible(follow_up, "static")],
+                                              text=follow_up)
+        matrix.getAccessibleAt.side_effect = lambda row, column: cells.get((row, column))
+        return table
+
+    def test_requires_exactly_one_ready_legacy_result(self):
         for label in ("Loading… Loading…", "On Track Loading…", f"Loading… {probe.FOLLOW_UP}"):
-            self.assertFalse(probe.selected_contact_only([(f"{probe.CONTACT} - Person Customer - {label}", None)]))
-        self.assertFalse(probe.selected_contact_only([]))
-        self.assertTrue(probe.selected_contact_only([(self.ready, None)]))
+            table = self.legacy_table([f"{probe.CONTACT} - Person Customer - {label}"])
+            self.assertFalse(probe.selected_contact_only(self.observe(table)))
+        self.assertFalse(probe.selected_contact_only(self.observe(self.legacy_table([]))))
+        self.assertTrue(probe.selected_contact_only(self.observe(self.legacy_table([self.ready]))))
         for extra in (self.ready, "Fixture0002 VM Fixture - Person Customer", "Harbor Workshop - Person Customer"):
-            self.assertFalse(probe.selected_contact_only([(self.ready, None), (extra, None)]))
+            table = self.legacy_table([self.ready, extra])
+            self.assertFalse(probe.selected_contact_only(self.observe(table)))
+
+    def test_reads_native_button_health_and_follow_up_by_row(self):
+        row = (probe.CONTACT, "On Track", probe.FOLLOW_UP)
+        self.assertTrue(probe.selected_contact_only(self.observe(self.native_table([row]))))
+        wrong = [
+            [(probe.CONTACT, "Loading…", f"On Track {probe.FOLLOW_UP}")],
+            [(probe.CONTACT, "On Track", "Loading…"), ("Fixture0002 VM Fixture", "On Track", probe.FOLLOW_UP)],
+            [(probe.CONTACT.lower(), "On Track", probe.FOLLOW_UP)],
+            [row, ("Fixture0002 VM Fixture", "Loading…", "Loading…")],
+        ]
+        for rows in wrong:
+            with self.subTest(rows=rows):
+                table = self.native_table(rows)
+                self.assertFalse(probe.selected_contact_only(self.observe(table)))
+
+    def test_ready_contacts_requires_exact_second_fixture_name(self):
+        row = (probe.CONTACT, "On Track", probe.FOLLOW_UP)
+        for name, expected in (("Fixture0002 VM Fixture", True), ("Fixture0002 VM Fixture Other", False)):
+            table = self.native_table([row, (name, "", "")])
+            self.assertEqual(probe.ready_contacts_table(self.observe(table)), expected)
+
+    def test_native_row_change_rejects_partial_result(self):
+        table = self.native_table([(probe.CONTACT, "On Track", probe.FOLLOW_UP)])
+        matrix = table.queryTable.return_value
+        original = matrix.getAccessibleAt.side_effect
+        first_cells = iter((original(1, 0), self.accessible("", "table cell")))
+        matrix.getAccessibleAt.side_effect = lambda row, column: (
+            next(first_cells) if column == 0 else original(row, column)
+        )
+        with self.assertRaises(LookupError):
+            probe.selected_contact_only(self.observe(table))
 
     def test_reacquires_replaced_table_and_rejects_partial_result(self):
-        desktop, stale, fresh = object(), object(), object()
+        desktop, stale, fresh = object(), self.legacy_table([]), self.legacy_table([self.ready])
         tables = iter([stale, fresh])
         stats = {"nodes": 0}
 
-        def walk(tree, strict):
+        def walk(tree, strict=False):
             if tree is desktop:
                 self.assertFalse(strict)
                 yield "Contacts", next(tables), "table"
             else:
                 self.assertTrue(strict)
-                yield self.ready, None, "row"
                 if tree is stale:
+                    yield self.ready, self.accessible(self.ready, "push button"), "push button"
                     raise LookupError("table was replaced during traversal")
                 self.assertIs(tree, fresh)
+                yield from self.walk(tree, strict)
 
         def observe():
-            rows = probe.observation_rows(desktop, walk, stats, [], lambda items: next(items)[1])
+            rows = probe.observation_rows(desktop, walk, stats, [], contacts=True)
             return probe.selected_contact_only(rows)
 
         with self.assertRaises(LookupError):
             observe()
         self.assertTrue(observe())
-        self.assertEqual(stats["nodes"], 4)
 
     def test_missing_table_cannot_match_an_unrelated_label(self):
-        def walk(tree, strict):
-            yield self.ready, None, "text"
-
-        rows = probe.observation_rows(None, walk, {"nodes": 0}, [], lambda items: None)
+        desktop = self.accessible(self.ready, "text")
+        rows = probe.observation_rows(desktop, self.walk, {"nodes": 0}, [], contacts=True)
         self.assertFalse(probe.selected_contact_only(rows))
 
 

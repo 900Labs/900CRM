@@ -4,7 +4,7 @@
    *
    * Features: DataTable with search, type filter, sort, pagination.
    * Toolbar with Add Contact, Import/Export buttons.
-   * Click row to navigate to ContactDetail.
+   * Open the contact from its name or row.
    */
 
   import { onDestroy, onMount, tick, untrack } from 'svelte';
@@ -146,6 +146,7 @@
       label: t('contacts.name'),
       sortable: true,
       render: (c) => formatFullName((c as Contact).firstName, (c as Contact).lastName),
+      openRow: openContact,
     },
     {
       key: 'organization',
@@ -432,8 +433,7 @@
     void applyFilters({ sortBy: key, sortDir: dir });
   }
 
-  function handleRowClick(row: unknown) {
-    const contact = row as Contact;
+  function openContact(contact: Contact) {
     contactStore.selectContact(contact);
     // Navigate to detail view (hash routing)
     navigateHash(`/contacts/${contact.id}`);
@@ -902,7 +902,6 @@
         emptyIcon="contacts"
         emptyActionLabel={isLeadsMode ? t('contacts.addLead') : t('contacts.addContact')}
         onemptyaction={() => uiStore.openModal('addContact', isLeadsMode ? { lifecycle: 'lead' } : undefined)}
-        onrowclick={handleRowClick}
         onnextpage={() => void contactStore.nextPage().catch(() => undefined)}
         onprevpage={() => void contactStore.prevPage().catch(() => undefined)}
       />
