@@ -23,6 +23,8 @@ const props = {
   linkIndex: {},
   watchActivityLinks: () => undefined,
   revealActivityId: null,
+  deleteOneActivity: vi.fn(async () => {}),
+  deletingActivity: false,
 };
 const emptyLabels: ActivityRelationshipRecords = { contacts: [], organizations: [], deals: [] };
 
@@ -264,4 +266,20 @@ it('drops the old Day snapshot and draft immediately after a workspace replaceme
   respond([scheduleRow(restored)]);
   expect(await screen.findByText(restored.subject)).toBeTruthy();
   expect(screen.queryByRole('form')).toBeNull();
+});
+
+it('offers deletion for the specific Day row and refreshes the remaining rows', async () => {
+  const records = workspace([task('First', '2027-01-31'), task('Second', '2027-01-31')]);
+  const deleteOneActivity = vi.fn(async (activity: Activity) => {
+    records.delete(activity.id);
+    activityStore.notifyActivitiesChanged();
+  });
+  render(ActivityDay, { ...props, deleteOneActivity });
+  const first = (await screen.findByText('First')).closest('li')!;
+  const button = within(first).getByRole('button', { name: /Delete First/ });
+  await fireEvent.click(button);
+  expect(deleteOneActivity).toHaveBeenCalledOnce();
+  expect(deleteOneActivity.mock.calls[0][0].id).toBe('First');
+  await waitFor(() => expect(screen.queryByText('First')).toBeNull());
+  expect(screen.getByText('Second')).toBeTruthy();
 });

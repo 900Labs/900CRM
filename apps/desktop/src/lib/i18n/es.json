@@ -1269,6 +1269,8 @@
     "packageError": "Este archivo está incompleto, dañado o usa un formato de transferencia de 900CRM no compatible."
   },
   "recurrence": {
+    "deleteNamed": "Eliminar {subject}, {due}",
+    "confirmDelete": "¿Eliminar «{subject}» ({due})? Solo se eliminará esta actividad.",
     "repeat": "Repetir",
     "none": "No se repite",
     "daily": "Diariamente",

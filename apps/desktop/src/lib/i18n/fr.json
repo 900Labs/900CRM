@@ -1269,6 +1269,8 @@
     "packageError": "Ce fichier est incomplet, endommagé ou utilise un format de transfert 900CRM non pris en charge."
   },
   "recurrence": {
+    "deleteNamed": "Supprimer {subject}, {due}",
+    "confirmDelete": "Supprimer « {subject} » ({due}) ? Seule cette activité sera supprimée.",
     "repeat": "Répéter",
     "none": "Ne se répète pas",
     "daily": "Chaque jour",

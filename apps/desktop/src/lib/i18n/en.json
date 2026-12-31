@@ -1269,6 +1269,8 @@
     "backupCustomEncryption": "Use a separate backup passphrase"
   },
   "recurrence": {
+    "deleteNamed": "Delete {subject}, {due}",
+    "confirmDelete": "Delete “{subject}” ({due})? Only this activity will be deleted.",
     "repeat": "Repeat",
     "none": "Does not repeat",
     "daily": "Daily",

@@ -16,9 +16,9 @@ from testing. The same filenames appear in both builds.
 
 **Hold for release.** The [populated startup check](#installed-startup-and-memory)
 and [Ubuntu screen reader check](#installed-workflow-checks) still need
-investigation. Activities also lacks the individual deletion action in the
-original checklist. Use the [remaining device checks](#still-needed) to
-record results against this build.
+investigation. The December 30 packages predate the new activity deletion
+control. Use fresh packages for the [remaining device checks](#still-needed)
+and record their revision and hashes separately.
 
 ### Verified installer hashes
 
@@ -186,8 +186,11 @@ scheduled at 09:30 Europe/Stockholm on January 31, February 29 and
 March 31, 2028. The UTC times were 08:30, 08:30 and 07:30. Restart
 preserved all three. Completing February and restarting again left the
 other two pending. The database passed integrity and foreign-key checks.
-The [desktop deletion check](SLICE_8.md#schedule-several-follow-ups)
-remains blocked. The browser test calls a simulated command directly.
+The December 30 desktop could not delete one occurrence. The updated
+[browser tests](../e2e/recurrence.smoke.spec.ts) use the Day and List controls
+with simulated storage. They check cancellation, recovery from a failed
+delete and persistence of both adjacent tasks after a reload. Repeat the
+[deletion check](SLICE_8.md#schedule-several-follow-ups) in fresh installers.
 
 ### Installed startup and memory
 
@@ -499,7 +502,7 @@ Use [the workflow guide](SLICE_8.md) and a disposable workspace.
 
 | Check | Expected result |
 |---|---|
-| Repeat a monthly task | Start on January 31, 2028 at 09:30. Check February 29 and March 31 at the same local time. Complete February and reopen the other two. Check links and reminders. Deleting a single occurrence remains [blocked in the desktop](SLICE_8.md#schedule-several-follow-ups). |
+| Repeat a monthly task | Start on January 31, 2028 at 09:30. Check February 29 and March 31 at the same local time. Complete February and reopen the other two. Check links and reminders. In List, [delete February only](SLICE_8.md#schedule-several-follow-ups). Cancel once, verify all three remain, then confirm. Restart and check the January and March dates, links and pending status. |
 | IMAP and SMTP | With an authorized test mailbox, fetch headers without changing read status. Cancel an outgoing review, then send one confirmed message to another controlled address. Verify receipt once and check that credentials are absent after restart. |
 | CalDAV | Use a disposable HTTPS collection. Publish a date and a timed activity, confirm local rendering and verify repeat publication leaves the first copy intact. Try cancelling before publication. |
 | Pocket | Transfer synthetic contacts with the native pickers to a phone. Open the saved page offline, record a call, return the file and cancel once. Import twice and confirm one completed call. Try another workspace and a stale preview. |

@@ -15,12 +15,14 @@
   import { relationshipLabelsByActivityId, type ActivityLinkIndex } from '$lib/utils/activityRelationships';
   import EmptyState from './EmptyState.svelte';
 
-  let { now, calendarLocale, linkIndex, watchActivityLinks, revealActivityId, loading, empty }: {
+  let { now, calendarLocale, linkIndex, watchActivityLinks, revealActivityId, deleteOneActivity, deletingActivity, loading, empty }: {
     now: Date;
     calendarLocale: string;
     linkIndex: ActivityLinkIndex;
     watchActivityLinks: (ids: string[]) => (() => void) | void;
     revealActivityId: string | null;
+    deleteOneActivity: (activity: Activity) => Promise<void>;
+    deletingActivity: boolean;
     loading?: Snippet;
     empty?: Snippet;
   } = $props();
@@ -346,6 +348,10 @@
                       {/each}
                     </div>
                   </div>
+                  <button class="btn btn-ghost btn-sm" type="button"
+                    aria-label={t('recurrence.deleteNamed', { subject: activity.subject, due: activity.dueDate ? formatActivityDue(activity.dueDate, calendarLocale) : t('activities.noDueDate') })}
+                    disabled={busy || deletingActivity || !scheduleCurrent || !detailsCurrent}
+                    onclick={() => deleteOneActivity(activity)}>{t('common.delete')}</button>
                   {#if !done}
                     <button
                       class="btn btn-ghost btn-sm" type="button" id="day-edit-{activity.id}"

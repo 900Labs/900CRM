@@ -1,7 +1,7 @@
 # Release Readiness
 
 Date: 2026-06-24
-Last updated 2026-12-30
+Last updated 2026-12-31
 
 This document records the current release status for 900CRM and the manual
 checks required before publishing a public release. For a phase-by-phase
@@ -22,7 +22,8 @@ The candidate is for testing only. The signed updater remains off.
 The 900 Labs name in installer metadata does not establish a verified publisher.
 Hold release while investigating [first launch on a disk-limited guest](ACCEPTANCE.md#installed-startup-and-memory)
 and [Ubuntu screen reader output](ACCEPTANCE.md#installed-workflow-checks).
-The desktop also lacks [individual activity deletion](SLICE_8.md#schedule-several-follow-ups).
+Verify [individual activity deletion](SLICE_8.md#schedule-several-follow-ups)
+in fresh installers before clearing that check.
 Complete the [device and account checks](ACCEPTANCE.md#still-needed) and
 repeat the [dependency review](ACCEPTANCE.md#dependency-review-on-2026-12-30)
 before distribution.
@@ -339,6 +340,11 @@ Playwright connects to the installed WebView2 instance over loopback.
 Keep the runner image, application version and WebView2 version with the results.
 The [installer test](../scripts/ci/windows-installer.ps1) installs and
 removes the application. It must run on disposable hosted runners.
+
+The [drafts scenario](../scripts/ci/windows-drafts.mjs) also creates
+three monthly tasks linked to a deal. It cancels the first deletion,
+confirms deletion of February only and restarts the installed application.
+The two remaining tasks must keep their IDs, dates, status and deal links.
 
 Use the log and the baseline hash in the upgrade result to distinguish
 the original 0.9.0 installer from a rebuild of the tagged source. A rebuild

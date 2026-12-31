@@ -10,6 +10,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Stabilization for the unsigned 0.10.0 candidate
 
+- In Activities, use Day or List to delete one scheduled task. The confirmation shows its subject and due date. Other occurrences keep their dates and links.
 - Pipeline reuses the visible columns while successive search terms match the same deals in the same order. Changes to a deal or its position still update the board and forecast.
 - Quote printing uses a light page surface even when the app is in dark mode and the printer includes background graphics. The screen keeps its original theme.
 - Updated the build and test dependencies and added a critical advisory check for development tools to CI and packaging. Activity links now use the standard Rust string parser and still accept the same three record types.

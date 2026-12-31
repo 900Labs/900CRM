@@ -1269,6 +1269,8 @@
     "packageError": "Wannan fayil bai cika ba, ya lalace ko yana amfani da tsarin canja wurin 900CRM da ba a tallafawa."
   },
   "recurrence": {
+    "deleteNamed": "Goge {subject}, {due}",
+    "confirmDelete": "A goge “{subject}” ({due})? Wannan aiki ne kawai za a goge.",
     "repeat": "Maimaita",
     "none": "Kada a maimaita",
     "daily": "Kullum",
