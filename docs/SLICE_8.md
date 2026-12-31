@@ -16,7 +16,7 @@ Each entry is independent. Completing or rescheduling one leaves the others
 alone. To remove one entry, open **Day** or **List** and choose **Delete**
 on its row. Check the subject and due date before confirming. **Cancel** or
 Escape keeps the entry. Only the selected activity is deleted.
-The December 30 installers predate this control.
+Use the [December 31 packages](ACCEPTANCE.md#verified-installer-hashes) for this check.
 
 A monthly series starting January 31 uses the last available day in February
 and returns to March 31. Leave the time blank for all-day work.
