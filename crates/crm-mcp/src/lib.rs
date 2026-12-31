@@ -9,7 +9,7 @@
 
 use std::{
     fmt, fs,
-    io::{self, BufRead, Write},
+    io::{self, BufRead, Read, Write},
     net::IpAddr,
     path::{Path, PathBuf},
 };
@@ -28,6 +28,10 @@ pub const PRINT_RUNTIME_STATUS_FROM_CONFIG_FLAG: &str = "--print-runtime-status-
 pub const HANDLE_JSONRPC_ONCE_FLAG: &str = "--handle-jsonrpc-once";
 /// CLI flag that attempts a gated local stdio JSON-RPC loop from config.
 pub const SERVE_STDIO_FROM_CONFIG_FLAG: &str = "--serve-stdio-from-config";
+/// Maximum accepted JSON runtime configuration size.
+pub const MAX_RUNTIME_CONFIG_BYTES: usize = 64 * 1024;
+/// Maximum accepted byte length for one newline-delimited stdio frame.
+pub const MAX_STDIO_FRAME_BYTES: usize = 1024 * 1024;
 
 /// Honest default status for running the binary without a catalog flag.
 pub const DEFAULT_STATUS_MESSAGE: &str = "900CRM MCP server is not implemented and the local stdio runtime is disabled by default. This binary does not start a network server, listener, prompts, resources, network binding, token handling, or model integration. Use --print-tool-catalog to print the offline SDK-backed read-only catalog or --print-runtime-status to print the disabled runtime guard status.";
@@ -193,6 +197,8 @@ impl McpExecutionContext {
 pub enum McpRuntimeConfigLoadError {
     /// Config file could not be read.
     Read { path: String, source: io::Error },
+    /// Config file exceeds the bounded JSON input size.
+    TooLarge { path: String, max_bytes: usize },
     /// Config file did not contain valid JSON for `McpRuntimeConfig`.
     Parse {
         path: String,
@@ -214,6 +220,10 @@ impl fmt::Display for McpRuntimeConfigLoadError {
                     "failed to read MCP runtime config '{path}': {source}"
                 )
             }
+            Self::TooLarge { path, max_bytes } => write!(
+                formatter,
+                "MCP runtime config '{path}' exceeds the {max_bytes}-byte limit"
+            ),
             Self::Parse { path, source } => {
                 write!(
                     formatter,
@@ -231,6 +241,7 @@ impl std::error::Error for McpRuntimeConfigLoadError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Read { source, .. } => Some(source),
+            Self::TooLarge { .. } => None,
             Self::Parse { source, .. } => Some(source),
             Self::Validation { source, .. } => Some(source),
         }
@@ -288,10 +299,23 @@ pub fn load_runtime_config_from_path(
 ) -> Result<McpRuntimeConfig, McpRuntimeConfigLoadError> {
     let path = path.as_ref();
     let display_path = path.display().to_string();
-    let raw = fs::read_to_string(path).map_err(|source| McpRuntimeConfigLoadError::Read {
+    let file = fs::File::open(path).map_err(|source| McpRuntimeConfigLoadError::Read {
         path: display_path.clone(),
         source,
     })?;
+    let mut raw = String::new();
+    file.take((MAX_RUNTIME_CONFIG_BYTES + 1) as u64)
+        .read_to_string(&mut raw)
+        .map_err(|source| McpRuntimeConfigLoadError::Read {
+            path: display_path.clone(),
+            source,
+        })?;
+    if raw.len() > MAX_RUNTIME_CONFIG_BYTES {
+        return Err(McpRuntimeConfigLoadError::TooLarge {
+            path: display_path,
+            max_bytes: MAX_RUNTIME_CONFIG_BYTES,
+        });
+    }
     let config: McpRuntimeConfig =
         serde_json::from_str(&raw).map_err(|source| McpRuntimeConfigLoadError::Parse {
             path: display_path.clone(),
@@ -493,17 +517,26 @@ pub fn handle_jsonrpc_lines(input: &str) -> Result<String, serde_json::Error> {
 /// reviewed activity draft pending-action tool.
 pub fn run_stdio_loop(
     config: &McpRuntimeConfig,
-    reader: impl BufRead,
+    mut reader: impl BufRead,
     mut writer: impl Write,
 ) -> Result<(), McpStdioLoopError> {
     validate_stdio_loop_config(config)?;
     let handler =
         JsonRpcHandler::from_config(config).map_err(McpStdioLoopError::ConfigValidation)?;
 
-    for line in reader.lines() {
-        let line = line.map_err(McpStdioLoopError::Io)?;
+    let mut frame = Vec::new();
+    loop {
+        if !read_bounded_frame(&mut reader, &mut frame).map_err(McpStdioLoopError::Io)? {
+            break;
+        }
+        if frame.last() == Some(&b'\r') {
+            frame.pop();
+        }
+        let line = std::str::from_utf8(&frame).map_err(|err| {
+            McpStdioLoopError::Io(io::Error::new(io::ErrorKind::InvalidData, err))
+        })?;
         if let Some(response_json) = handler
-            .handle_raw(&line)
+            .handle_raw(line)
             .map(|value| serde_json::to_string(&value).map(Some))
             .unwrap_or(Ok(None))
             .map_err(McpStdioLoopError::Serialize)?
@@ -517,6 +550,38 @@ pub fn run_stdio_loop(
     }
 
     Ok(())
+}
+
+fn read_bounded_frame(reader: &mut impl BufRead, frame: &mut Vec<u8>) -> io::Result<bool> {
+    frame.clear();
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            return Ok(!frame.is_empty());
+        }
+
+        if let Some(newline) = available.iter().position(|byte| *byte == b'\n') {
+            if frame.len().saturating_add(newline) > MAX_STDIO_FRAME_BYTES {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("MCP stdio frame exceeds the {MAX_STDIO_FRAME_BYTES}-byte limit"),
+                ));
+            }
+            frame.extend_from_slice(&available[..newline]);
+            reader.consume(newline + 1);
+            return Ok(true);
+        }
+
+        if frame.len().saturating_add(available.len()) > MAX_STDIO_FRAME_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("MCP stdio frame exceeds the {MAX_STDIO_FRAME_BYTES}-byte limit"),
+            ));
+        }
+        let consumed = available.len();
+        frame.extend_from_slice(available);
+        reader.consume(consumed);
+    }
 }
 
 fn validate_stdio_loop_config(config: &McpRuntimeConfig) -> Result<(), McpStdioLoopError> {
@@ -1272,8 +1337,9 @@ mod tests {
         load_runtime_config_from_optional_path, read_only_tool_catalog,
         read_only_tool_catalog_json, run_stdio_loop, runtime_status, runtime_status_json,
         McpRuntimeConfig, McpRuntimeConfigError, McpRuntimeConfigLoadError, McpStdioLoopError,
-        DEFAULT_STATUS_MESSAGE, PRINT_RUNTIME_STATUS_FLAG, PRINT_RUNTIME_STATUS_FROM_CONFIG_FLAG,
-        PRINT_TOOL_CATALOG_FLAG, RUNTIME_DISABLED_REASON, RUNTIME_EXECUTION_CONTEXT_MISSING_REASON,
+        DEFAULT_STATUS_MESSAGE, MAX_RUNTIME_CONFIG_BYTES, MAX_STDIO_FRAME_BYTES,
+        PRINT_RUNTIME_STATUS_FLAG, PRINT_RUNTIME_STATUS_FROM_CONFIG_FLAG, PRINT_TOOL_CATALOG_FLAG,
+        RUNTIME_DISABLED_REASON, RUNTIME_EXECUTION_CONTEXT_MISSING_REASON,
         RUNTIME_REVIEWED_EXECUTION_READY_REASON,
     };
 
@@ -1435,6 +1501,59 @@ mod tests {
             )
         ));
         assert!(output.is_empty());
+    }
+
+    #[test]
+    fn oversized_stdio_frame_is_rejected_without_writing_a_response() {
+        let config = McpRuntimeConfig {
+            enabled: true,
+            bind_host: "127.0.0.1".to_string(),
+            bind_port: 0,
+            app_data_dir: None,
+            external_client_id: None,
+        };
+        let input = Cursor::new(vec![b'x'; MAX_STDIO_FRAME_BYTES + 1]);
+        let mut output = Vec::new();
+
+        let error = run_stdio_loop(&config, input, &mut output)
+            .expect_err("oversized frame should be rejected");
+        assert!(
+            matches!(error, McpStdioLoopError::Io(ref source) if source.kind() == std::io::ErrorKind::InvalidData)
+        );
+        assert!(error.to_string().contains("frame exceeds"));
+        assert!(output.is_empty());
+    }
+
+    #[test]
+    fn stdio_frame_limit_is_measured_in_bytes_and_allows_exact_limit() {
+        let config = McpRuntimeConfig {
+            enabled: true,
+            bind_host: "127.0.0.1".to_string(),
+            bind_port: 0,
+            app_data_dir: None,
+            external_client_id: None,
+        };
+        let mut frame = br#"{"jsonrpc":"2.0","id":9,"method":"initialize","params":{}}"#.to_vec();
+        frame.resize(MAX_STDIO_FRAME_BYTES, b' ');
+        let input = Cursor::new(frame);
+        let mut output = Vec::new();
+        run_stdio_loop(&config, input, &mut output).expect("exact-limit frame is accepted");
+        let response: Value = serde_json::from_slice(&output).expect("response should be JSON");
+        assert_eq!(response["id"], 9);
+    }
+
+    #[test]
+    fn oversized_runtime_config_is_rejected_before_json_parsing() {
+        let path = temp_config_path("too-large");
+        fs::write(&path, vec![b' '; MAX_RUNTIME_CONFIG_BYTES + 1])
+            .expect("synthetic oversized config should be writable");
+
+        let error = load_runtime_config_from_optional_path(&path)
+            .expect_err("oversized config should be rejected");
+        assert!(
+            matches!(error, McpRuntimeConfigLoadError::TooLarge { max_bytes, .. } if max_bytes == MAX_RUNTIME_CONFIG_BYTES)
+        );
+        let _ = fs::remove_file(path);
     }
 
     #[test]

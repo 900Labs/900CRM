@@ -13,6 +13,7 @@
 //! | `contacts`           | People and legacy organization contacts |
 //! | `organizations`      | First-class organization records |
 //! | `deals`              | Sales opportunities |
+//! | `deal_stage_history` | Observed stages and direct moves |
 //! | `activities`         | Tasks, calls, meetings, emails |
 //! | `notes`              | Free-text notes attached to any entity |
 //! | `tags`               | Taxonomy labels |
@@ -26,29 +27,65 @@
 //!
 //! # Migration Strategy
 //!
-//! [`Database::run_migrations`] is idempotent: `CREATE TABLE IF NOT EXISTS` and
-//! `CREATE INDEX IF NOT EXISTS` are safe to call on every startup. Incremental
-//! upgrades compare `PRAGMA user_version` to [`CURRENT_SCHEMA_VERSION`].
+//! [`Database::run_migrations`] applies each pending upgrade in a transaction
+//! with its `PRAGMA user_version` marker. Databases newer than this application
+//! supports are rejected before persistent settings are applied.
 //!
 //! # Thread Safety
 //!
-//! `rusqlite::Connection` is `!Send`. The `Database` struct is wrapped in a
-//! `Mutex<Database>` inside `AppState`, ensuring single-threaded access.
-//! WAL mode is enabled so readers never block writers.
+//! `rusqlite::Connection` is `Send` but not `Sync`. The desktop serializes
+//! access through its workspace session mutex. WAL mode lets other SQLite
+//! connections read while a transaction writes.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, TransactionBehavior};
+use zeroize::Zeroizing;
 
 use crate::utils::errors::{CrmError, CrmResult};
 
+use super::{encryption, settings::RETIRED_MAIL_PASSWORD_KEYS};
+
 /// The current schema version. Increment whenever a new migration is added.
-const CURRENT_SCHEMA_VERSION: u32 = 15;
+const CURRENT_SCHEMA_VERSION: u32 = 18;
+const MAIL_PASSWORD_REMOVAL_VERSION: u32 = 16;
 const DATABASE_FILENAME: &str = "900crm.db";
+pub(crate) const SIDECAR_EXTENSIONS: [&str; 3] = ["db-wal", "db-shm", "db-journal"];
+pub(crate) type DatabaseKey = Arc<Zeroizing<String>>;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Database struct
 // ─────────────────────────────────────────────────────────────────────────────
+
+/// Serializes opening the live path with the restore checkpoint, swap and reopen.
+/// The lock must survive replacement of 900crm.db. SQLite releases the lock on
+/// connection drop or process exit, so the empty lock file can stay in place.
+pub(crate) struct WorkspaceOpenGuard<'a> {
+    directory: &'a Path,
+    _lock: Connection,
+}
+
+impl<'a> WorkspaceOpenGuard<'a> {
+    pub(crate) fn acquire(directory: &'a Path) -> CrmResult<Self> {
+        std::fs::create_dir_all(directory)?;
+        let lock = Connection::open(directory.join("900crm.restore.lock"))?;
+        lock.execute_batch("BEGIN IMMEDIATE")?;
+        Ok(Self {
+            directory,
+            _lock: lock,
+        })
+    }
+
+    pub(crate) fn open_database(&self) -> CrmResult<Database> {
+        Database::open_under_guard(self, None, true)
+    }
+
+    pub(crate) fn open_existing_database(&self, key: Option<DatabaseKey>) -> CrmResult<Database> {
+        Database::open_under_guard(self, key, false)
+    }
+}
 
 /// A wrapper around a `rusqlite::Connection` with a fully initialized CRM schema.
 ///
@@ -72,6 +109,8 @@ pub struct Database {
 
     /// Absolute or caller-provided path to the SQLite database file.
     db_path: PathBuf,
+
+    encryption_key: Option<DatabaseKey>,
 }
 
 impl Database {
@@ -88,27 +127,78 @@ impl Database {
     /// - [`CrmError::Io`] — `app_data_dir` could not be created.
     /// - [`CrmError::Database`] — Connection could not be opened or migrations failed.
     pub fn new(app_data_dir: &Path) -> CrmResult<Self> {
-        // Ensure the application data directory exists.
-        std::fs::create_dir_all(app_data_dir).map_err(|e| {
-            CrmError::Io(format!(
-                "Failed to create app data directory '{}': {}",
-                app_data_dir.display(),
-                e
-            ))
-        })?;
+        WorkspaceOpenGuard::acquire(app_data_dir)?.open_database()
+    }
 
-        let db_path = app_data_dir.join(DATABASE_FILENAME);
+    pub(crate) fn new_with_key(app_data_dir: &Path, key: &str) -> CrmResult<Self> {
+        WorkspaceOpenGuard::acquire(app_data_dir)?
+            .open_existing_database(Some(Arc::new(Zeroizing::new(key.to_owned()))))
+    }
+
+    pub(crate) fn open_existing(app_data_dir: &Path) -> CrmResult<Self> {
+        WorkspaceOpenGuard::acquire(app_data_dir)?.open_existing_database(None)
+    }
+
+    pub(crate) fn open_staged(directory: &Path, key: Option<&str>) -> CrmResult<Self> {
+        let db_path = directory.join(DATABASE_FILENAME);
+        let conn = encryption::open_staged(&db_path, key)?;
+        let key = key.map(|key| Arc::new(Zeroizing::new(key.to_owned())));
+        Self::initialize(conn, db_path, key)
+    }
+
+    pub(crate) fn reference_schema() -> CrmResult<Self> {
+        let mut db = Self {
+            conn: Connection::open_in_memory()?,
+            db_path: PathBuf::from(":memory:"),
+            encryption_key: None,
+        };
+        db.run_migrations()?;
+        Ok(db)
+    }
+
+    pub(crate) fn workspace_is_encrypted(app_data_dir: &Path) -> CrmResult<bool> {
+        Ok(
+            encryption::database_format(&app_data_dir.join(DATABASE_FILENAME))?
+                == Some(encryption::DatabaseFormat::Encrypted),
+        )
+    }
+
+    fn open_under_guard(
+        guard: &WorkspaceOpenGuard<'_>,
+        key: Option<DatabaseKey>,
+        allow_create: bool,
+    ) -> CrmResult<Self> {
+        let db_path = guard.directory.join(DATABASE_FILENAME);
         log::info!("Opening SQLite database at {}", db_path.display());
 
-        let conn = Connection::open(&db_path).map_err(|e| {
-            CrmError::Database(format!(
-                "Failed to open database at '{}': {}",
-                db_path.display(),
-                e
-            ))
-        })?;
+        let conn = match (encryption::database_format(&db_path)?, key.as_ref()) {
+            (None, None) if allow_create => {
+                for extension in SIDECAR_EXTENSIONS {
+                    match std::fs::symlink_metadata(db_path.with_extension(extension)) {
+                        Ok(_) => {
+                            return Err(CrmError::Database(
+                                "The workspace database is missing but SQLite sidecars exist"
+                                    .into(),
+                            ));
+                        }
+                        Err(error) if error.kind() == ErrorKind::NotFound => {}
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+                encryption::create_plain(&db_path)?
+            }
+            _ => encryption::open_existing(&db_path, key.as_ref().map(|key| key.as_str()))?,
+        };
+        Self::initialize(conn, db_path, key)
+    }
 
-        let mut db = Self { conn, db_path };
+    fn initialize(conn: Connection, db_path: PathBuf, key: Option<DatabaseKey>) -> CrmResult<Self> {
+        let mut db = Self {
+            conn,
+            db_path,
+            encryption_key: key,
+        };
+        Self::supported_schema_version(&db.conn)?;
         db.configure()?;
         db.run_migrations()?;
 
@@ -128,34 +218,51 @@ impl Database {
         &self.db_path
     }
 
+    pub(crate) fn encryption_key(&self) -> Option<&DatabaseKey> {
+        self.encryption_key.as_ref()
+    }
+
     pub fn schema_version(&self) -> CrmResult<u32> {
-        self.conn
-            .query_row("PRAGMA user_version;", [], |row| row.get(0))
-            .map_err(CrmError::from)
+        Self::read_schema_version(&self.conn)
+    }
+
+    fn read_schema_version(conn: &Connection) -> CrmResult<u32> {
+        Ok(conn.pragma_query_value(None, "user_version", |row| row.get(0))?)
+    }
+
+    fn supported_schema_version(conn: &Connection) -> CrmResult<u32> {
+        let version = Self::read_schema_version(conn)?;
+        if version > CURRENT_SCHEMA_VERSION {
+            return Err(CrmError::Database(format!(
+                "Database schema version {version} is newer than the supported version {CURRENT_SCHEMA_VERSION}"
+            )));
+        }
+        Ok(version)
     }
 
     /// Writes a transactionally consistent SQLite snapshot to `destination`.
     ///
-    /// The live database uses WAL mode, so callers should not copy the database
-    /// file directly. `VACUUM INTO` asks SQLite to produce a complete standalone
-    /// database image that includes committed WAL contents.
+    /// The live database uses WAL mode. A snapshot includes committed WAL
+    /// contents and retains the workspace's protection.
     pub fn write_snapshot(&self, destination: &Path) -> CrmResult<()> {
-        if destination.exists() {
-            return Err(CrmError::InvalidInput(format!(
-                "Backup database '{}' already exists",
-                destination.display()
-            )));
-        }
+        self.write_snapshot_with_key(destination, self.encryption_key().map(|key| key.as_str()))
+    }
 
+    pub(crate) fn write_snapshot_with_key(
+        &self,
+        destination: &Path,
+        destination_key: Option<&str>,
+    ) -> CrmResult<()> {
         if let Some(parent) = destination.parent() {
             std::fs::create_dir_all(parent)?;
         }
-
-        self.conn.execute(
-            "VACUUM main INTO ?1",
-            params![destination.to_string_lossy().as_ref()],
-        )?;
-        Ok(())
+        encryption::write_snapshot(
+            &self.conn,
+            &self.db_path,
+            self.encryption_key().map(|key| key.as_str()),
+            destination,
+            destination_key,
+        )
     }
 
     // ─── Configuration ────────────────────────────────────────────────────────
@@ -171,6 +278,7 @@ impl Database {
     /// - `cache_size = -8192` — 8 MB page cache.
     /// - `journal_size_limit = 67108864` — Cap WAL file at 64 MB.
     fn configure(&mut self) -> CrmResult<()> {
+        super::activities::register_due_instant_function(&self.conn)?;
         self.conn.execute_batch(
             r#"
             PRAGMA journal_mode      = WAL;
@@ -187,19 +295,16 @@ impl Database {
 
     // ─── Migrations ───────────────────────────────────────────────────────────
 
-    /// Creates all application tables, indices, and virtual tables if they do
-    /// not already exist, then applies incremental schema upgrades.
+    /// Applies each pending schema upgrade and its version marker atomically.
     ///
     /// This function is idempotent: calling it multiple times is safe.
     ///
     /// # Errors
-    ///
-    /// Returns [`CrmError::Database`] if any DDL statement fails.
+    /// Returns [`CrmError::Database`] for an unsupported schema version or a
+    /// read or migration failure.
     pub fn run_migrations(&mut self) -> CrmResult<()> {
-        let current_version: u32 = self
-            .conn
-            .query_row("PRAGMA user_version;", [], |row| row.get(0))
-            .unwrap_or(0);
+        let starting_version = Self::supported_schema_version(&self.conn)?;
+        let mut current_version = starting_version;
 
         log::debug!(
             "Database schema: current={}, target={}",
@@ -207,77 +312,81 @@ impl Database {
             CURRENT_SCHEMA_VERSION
         );
 
-        if current_version < 1 {
-            self.migrate_v1()?;
+        while current_version < CURRENT_SCHEMA_VERSION {
+            let transaction = self
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // Another process may have upgraded the database before we obtained the write lock.
+            current_version = Self::supported_schema_version(&transaction)?;
+            if current_version == CURRENT_SCHEMA_VERSION {
+                break;
+            }
+
+            let migrations = Migrations { conn: &transaction };
+            Migrations::STEPS[current_version as usize](&migrations)?;
+            let next_version = current_version + 1;
+            transaction.pragma_update(None, "user_version", next_version)?;
+            transaction.commit()?;
+            current_version = next_version;
         }
 
-        if current_version < 2 {
-            self.migrate_v2_reporting_indexes()?;
+        if starting_version < MAIL_PASSWORD_REMOVAL_VERSION {
+            // The scrub has committed. A checkpoint removes older WAL frames when
+            // no other connection needs them.
+            let checkpoint = self
+                .conn
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                    row.get::<_, i64>(0)
+                });
+            if !matches!(checkpoint, Ok(0)) {
+                log::warn!(
+                    "Could not immediately truncate the WAL after removing stored email passwords"
+                );
+            }
         }
-
-        if current_version < 3 {
-            self.migrate_v3_notification_defaults()?;
-        }
-
-        if current_version < 4 {
-            self.migrate_v4_email_defaults()?;
-        }
-
-        if current_version < 5 {
-            self.migrate_v5_foundation_realignment()?;
-        }
-
-        if current_version < 6 {
-            self.migrate_v6_schema_normalization_bridge()?;
-        }
-
-        if current_version < 7 {
-            self.migrate_v7_deal_relationships_core_surface()?;
-        }
-
-        if current_version < 8 {
-            self.migrate_v8_activity_relationships_core_surface()?;
-        }
-
-        if current_version < 9 {
-            self.migrate_v9_external_client_permission_uniqueness()?;
-        }
-
-        if current_version < 10 {
-            self.migrate_v10_global_search_fts_parity()?;
-        }
-
-        if current_version < 11 {
-            self.migrate_v11_contact_lifecycle()?;
-        }
-
-        if current_version < 12 {
-            self.migrate_v12_entity_links()?;
-        }
-
-        if current_version < 13 {
-            self.migrate_v13_saved_views()?;
-        }
-
-        if current_version < 14 {
-            self.migrate_v14_record_owner()?;
-        }
-
-        if current_version < 15 {
-            self.migrate_v15_activity_due_time()?;
-        }
-
-        self.conn.execute_batch(&format!(
-            "PRAGMA user_version = {};",
-            CURRENT_SCHEMA_VERSION
-        ))?;
 
         log::info!("Migrations complete (schema v{})", CURRENT_SCHEMA_VERSION);
         Ok(())
     }
 
+    /// Returns a reference to the underlying `rusqlite::Connection`.
+    ///
+    /// Prefer using the typed storage functions in the sibling modules. This
+    /// accessor is provided for advanced queries not covered by the storage API.
+    pub fn connection(&self) -> &Connection {
+        &self.conn
+    }
+}
+
+struct Migrations<'conn> {
+    conn: &'conn Connection,
+}
+
+impl Migrations<'_> {
+    // Step N is stored at index N - 1.
+    const STEPS: [fn(&Self) -> CrmResult<()>; CURRENT_SCHEMA_VERSION as usize] = [
+        Self::migrate_v1,
+        Self::migrate_v2_reporting_indexes,
+        Self::migrate_v3_notification_defaults,
+        Self::migrate_v4_email_defaults,
+        Self::migrate_v5_foundation_realignment,
+        Self::migrate_v6_schema_normalization_bridge,
+        Self::migrate_v7_deal_relationships_core_surface,
+        Self::migrate_v8_activity_relationships_core_surface,
+        Self::migrate_v9_external_client_permission_uniqueness,
+        Self::migrate_v10_global_search_fts_parity,
+        Self::migrate_v11_contact_lifecycle,
+        Self::migrate_v12_entity_links,
+        Self::migrate_v13_saved_views,
+        Self::migrate_v14_record_owner,
+        Self::migrate_v15_activity_due_time,
+        Self::migrate_v16_remove_mail_passwords,
+        Self::migrate_v17_deal_stage_history,
+        Self::migrate_v18_deal_quotes,
+    ];
+
     /// Initial schema migration — creates all tables for schema version 1.
-    fn migrate_v1(&mut self) -> CrmResult<()> {
+    fn migrate_v1(&self) -> CrmResult<()> {
         log::info!("Running database migration v1");
 
         self.conn.execute_batch(
@@ -519,7 +628,7 @@ impl Database {
     ///
     /// Adds composite and time-oriented indexes used by reporting queries to
     /// keep aggregation paths responsive on low-resource hardware.
-    fn migrate_v2_reporting_indexes(&mut self) -> CrmResult<()> {
+    fn migrate_v2_reporting_indexes(&self) -> CrmResult<()> {
         log::info!("Running database migration v2 reporting indexes");
 
         self.conn.execute_batch(
@@ -546,7 +655,7 @@ impl Database {
     ///
     /// Ensures existing installations receive the desktop-reminder setting
     /// keys without requiring a full schema rebuild.
-    fn migrate_v3_notification_defaults(&mut self) -> CrmResult<()> {
+    fn migrate_v3_notification_defaults(&self) -> CrmResult<()> {
         log::info!("Running database migration v3 notification defaults");
 
         self.conn.execute_batch(
@@ -566,7 +675,7 @@ impl Database {
     /// Schema v4 migration - optional email integration defaults.
     ///
     /// Seeds IMAP/SMTP configuration keys for existing installs.
-    fn migrate_v4_email_defaults(&mut self) -> CrmResult<()> {
+    fn migrate_v4_email_defaults(&self) -> CrmResult<()> {
         log::info!("Running database migration v4 email defaults");
 
         self.conn.execute_batch(
@@ -581,8 +690,6 @@ impl Database {
             INSERT OR IGNORE INTO settings (key, value, updated_at)
             VALUES ('smtp_username', '', '');
             INSERT OR IGNORE INTO settings (key, value, updated_at)
-            VALUES ('smtp_password', '', '');
-            INSERT OR IGNORE INTO settings (key, value, updated_at)
             VALUES ('smtp_from', '', '');
 
             INSERT OR IGNORE INTO settings (key, value, updated_at)
@@ -591,8 +698,6 @@ impl Database {
             VALUES ('imap_port', '993', '');
             INSERT OR IGNORE INTO settings (key, value, updated_at)
             VALUES ('imap_username', '', '');
-            INSERT OR IGNORE INTO settings (key, value, updated_at)
-            VALUES ('imap_password', '', '');
             "#,
         )?;
 
@@ -607,7 +712,7 @@ impl Database {
     /// This migration starts the target build-spec schema without rewriting the
     /// existing v1 contact/deal/activity tables. Follow-up migrations can move
     /// data into the final normalized shape after the desktop UI is updated.
-    fn migrate_v5_foundation_realignment(&mut self) -> CrmResult<()> {
+    fn migrate_v5_foundation_realignment(&self) -> CrmResult<()> {
         log::info!("Running database migration v5 foundation realignment");
 
         self.conn.execute_batch(
@@ -808,7 +913,7 @@ impl Database {
     /// This is intentionally non-destructive: old `contacts` rows stay in
     /// place, and `INSERT OR IGNORE` avoids overwriting organization records
     /// users may already have edited in the normalized table.
-    fn migrate_v6_schema_normalization_bridge(&mut self) -> CrmResult<()> {
+    fn migrate_v6_schema_normalization_bridge(&self) -> CrmResult<()> {
         log::info!("Running database migration v6 organization bridge");
 
         self.add_column_if_missing("contacts", "organization_id", "organization_id TEXT")?;
@@ -871,7 +976,8 @@ impl Database {
     ///
     /// This keeps the legacy `deals.contact_id` primary-contact mirror while
     /// adding first-class deal-to-organization and deal-to-contact surfaces.
-    fn migrate_v7_deal_relationships_core_surface(&mut self) -> CrmResult<()> {
+    /// Existing backfill IDs, including soft-deleted links, survive replay.
+    fn migrate_v7_deal_relationships_core_surface(&self) -> CrmResult<()> {
         log::info!("Running database migration v7 deal relationships");
 
         if !self.table_exists("deals")? {
@@ -947,7 +1053,8 @@ impl Database {
                   WHERE dc.deal_id = d.id
                     AND dc.contact_id = d.contact_id
                     AND dc.deleted_at IS NULL
-              );
+              )
+            ON CONFLICT(id) DO NOTHING;
 
             "#,
             )?;
@@ -1001,7 +1108,8 @@ impl Database {
     ///
     /// This keeps `activities.contact_id` and `activities.deal_id` as legacy
     /// compatibility mirrors while adding a first-class activity link table.
-    fn migrate_v8_activity_relationships_core_surface(&mut self) -> CrmResult<()> {
+    /// Existing backfill IDs, including soft-deleted links, survive replay.
+    fn migrate_v8_activity_relationships_core_surface(&self) -> CrmResult<()> {
         log::info!("Running database migration v8 activity relationships");
 
         if !self.table_exists("activities")? {
@@ -1070,7 +1178,8 @@ impl Database {
                     AND al.entity_type = 'contact'
                     AND al.entity_id = a.contact_id
                     AND al.deleted_at IS NULL
-              );
+              )
+            ON CONFLICT(id) DO NOTHING;
             "#,
             )?;
         }
@@ -1104,7 +1213,8 @@ impl Database {
                     AND al.entity_type = 'deal'
                     AND al.entity_id = a.deal_id
                     AND al.deleted_at IS NULL
-              );
+              )
+            ON CONFLICT(id) DO NOTHING;
             "#,
             )?;
         }
@@ -1113,7 +1223,7 @@ impl Database {
         Ok(())
     }
 
-    fn migrate_v9_external_client_permission_uniqueness(&mut self) -> CrmResult<()> {
+    fn migrate_v9_external_client_permission_uniqueness(&self) -> CrmResult<()> {
         log::info!("Running database migration v9 external client permission uniqueness");
 
         if !self.table_exists("external_client_permissions")? {
@@ -1149,7 +1259,7 @@ impl Database {
         Ok(())
     }
 
-    fn migrate_v10_global_search_fts_parity(&mut self) -> CrmResult<()> {
+    fn migrate_v10_global_search_fts_parity(&self) -> CrmResult<()> {
         log::info!("Running database migration v10 global search FTS parity");
 
         if self.table_has_columns(
@@ -1431,7 +1541,7 @@ impl Database {
         Ok(())
     }
 
-    fn migrate_v11_contact_lifecycle(&mut self) -> CrmResult<()> {
+    fn migrate_v11_contact_lifecycle(&self) -> CrmResult<()> {
         log::info!("Running database migration v11 contact lifecycle");
 
         self.add_column_if_missing(
@@ -1459,7 +1569,7 @@ impl Database {
         Ok(())
     }
 
-    fn migrate_v12_entity_links(&mut self) -> CrmResult<()> {
+    fn migrate_v12_entity_links(&self) -> CrmResult<()> {
         log::info!("Running database migration v12 entity links");
 
         self.conn.execute_batch(
@@ -1487,7 +1597,7 @@ impl Database {
         Ok(())
     }
 
-    fn migrate_v13_saved_views(&mut self) -> CrmResult<()> {
+    fn migrate_v13_saved_views(&self) -> CrmResult<()> {
         log::info!("Running database migration v13 saved views");
 
         self.conn.execute_batch(
@@ -1513,7 +1623,7 @@ impl Database {
         Ok(())
     }
 
-    fn migrate_v14_record_owner(&mut self) -> CrmResult<()> {
+    fn migrate_v14_record_owner(&self) -> CrmResult<()> {
         log::info!("Running database migration v14 record owner");
 
         self.add_column_if_missing("contacts", "owner", "owner TEXT")?;
@@ -1563,7 +1673,7 @@ impl Database {
         Ok(())
     }
 
-    fn migrate_v15_activity_due_time(&mut self) -> CrmResult<()> {
+    fn migrate_v15_activity_due_time(&self) -> CrmResult<()> {
         log::info!("Running database migration v15 activity due time");
 
         if self.table_exists("settings")? {
@@ -1576,6 +1686,93 @@ impl Database {
         }
 
         log::info!("Migration v15 activity due time complete");
+        Ok(())
+    }
+
+    fn migrate_v16_remove_mail_passwords(&self) -> CrmResult<()> {
+        log::info!("Running database migration v16 mail password removal");
+        self.conn.pragma_update(None, "secure_delete", "ON")?;
+
+        if self.table_exists("settings")? {
+            self.conn.execute(
+                "DELETE FROM settings WHERE key IN (?1, ?2)",
+                RETIRED_MAIL_PASSWORD_KEYS,
+            )?;
+        }
+        if self.table_exists("audit_log")? {
+            self.conn.execute(
+                "UPDATE audit_log SET before_json = NULL, after_json = NULL
+                 WHERE entity_type = 'setting' AND entity_id IN (?1, ?2)",
+                RETIRED_MAIL_PASSWORD_KEYS,
+            )?;
+        }
+        if self.table_exists("sync_changelog")? {
+            self.conn.execute(
+                "UPDATE sync_changelog SET old_value = NULL, new_value = NULL
+                 WHERE entity_type = 'setting'
+                   AND (entity_id IN (?1, ?2) OR field_name IN (?1, ?2))",
+                RETIRED_MAIL_PASSWORD_KEYS,
+            )?;
+        }
+
+        log::info!("Migration v16 mail password removal complete");
+        Ok(())
+    }
+
+    fn migrate_v17_deal_stage_history(&self) -> CrmResult<()> {
+        if !self.table_has_columns("deals", &["id", "stage", "deleted_at"])? {
+            log::warn!("Skipping stage history because legacy deal columns are missing");
+            return Ok(());
+        }
+
+        // A NULL origin is an observation, never evidence of a move. The event
+        // id preserves order even when several writes share a timestamp.
+        let current_stage = super::reporting::canonical_stage_sql("d.stage");
+        let new_stage = super::reporting::canonical_stage_sql("NEW.stage");
+        let old_stage = super::reporting::canonical_stage_sql("OLD.stage");
+        self.conn.execute_batch(&format!(
+            r#"
+            CREATE TABLE IF NOT EXISTS deal_stage_history (
+                id          INTEGER PRIMARY KEY,
+                deal_id     TEXT NOT NULL REFERENCES deals(id) ON DELETE CASCADE,
+                from_stage  TEXT,
+                to_stage    TEXT NOT NULL,
+                recorded_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+                CHECK (from_stage IS NULL OR from_stage <> to_stage)
+            );
+            CREATE INDEX IF NOT EXISTS idx_deal_stage_history_deal
+                ON deal_stage_history(deal_id, id);
+            CREATE INDEX IF NOT EXISTS idx_deal_stage_history_stage
+                ON deal_stage_history(to_stage, deal_id, from_stage);
+
+            -- Observe the stage at upgrade time. Older edits and creation dates
+            -- cannot tell us when an existing deal entered its current stage.
+            INSERT INTO deal_stage_history(deal_id, to_stage)
+            SELECT d.id, {current_stage} FROM deals d
+            WHERE d.deleted_at IS NULL AND NOT EXISTS (
+                SELECT 1 FROM deal_stage_history h WHERE h.deal_id = d.id
+            );
+
+            CREATE TRIGGER IF NOT EXISTS deal_stage_history_insert
+            AFTER INSERT ON deals WHEN NEW.deleted_at IS NULL
+            BEGIN
+                INSERT INTO deal_stage_history(deal_id, to_stage)
+                VALUES (NEW.id, {new_stage});
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS deal_stage_history_update
+            AFTER UPDATE OF stage, deleted_at ON deals
+            WHEN NEW.deleted_at IS NULL
+                AND (OLD.deleted_at IS NOT NULL OR
+                     (OLD.stage <> NEW.stage AND {old_stage} <> {new_stage}))
+            BEGIN
+                -- Restoring a deleted deal establishes a fresh observation.
+                -- Changes made while it was deleted cannot imply a conversion.
+                INSERT INTO deal_stage_history(deal_id, from_stage, to_stage)
+                VALUES (NEW.id, CASE WHEN OLD.deleted_at IS NULL THEN {old_stage} END, {new_stage});
+            END;
+            "#
+        ))?;
         Ok(())
     }
 
@@ -1609,8 +1806,14 @@ impl Database {
             .all(|required| existing_columns.iter().any(|column| column == required)))
     }
 
+    fn migrate_v18_deal_quotes(&self) -> CrmResult<()> {
+        self.conn
+            .execute_batch(crate::services::quotes::MIGRATION_SQL)?;
+        Ok(())
+    }
+
     fn add_column_if_missing(
-        &mut self,
+        &self,
         table_name: &str,
         column_name: &str,
         column_definition: &str,
@@ -1649,18 +1852,303 @@ impl Database {
         ))?;
         Ok(())
     }
-
-    /// Returns a reference to the underlying `rusqlite::Connection`.
-    ///
-    /// Prefer using the typed storage functions in the sibling modules. This
-    /// accessor is provided for advanced queries not covered by the storage API.
-    pub fn connection(&self) -> &Connection {
-        &self.conn
-    }
 }
 
 impl std::fmt::Debug for Database {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Database").finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::utils::uuid::new_uuid;
+
+    fn in_memory_database() -> Database {
+        Database {
+            conn: Connection::open_in_memory().unwrap(),
+            db_path: PathBuf::from(":memory:"),
+            encryption_key: None,
+        }
+    }
+
+    #[test]
+    fn migration_rejects_newer_database_before_enabling_wal() {
+        let directory = std::env::temp_dir().join(format!("900crm-future-schema-{}", new_uuid()));
+        std::fs::create_dir(&directory).unwrap();
+        let path = directory.join(DATABASE_FILENAME);
+        let future_version = CURRENT_SCHEMA_VERSION + 1;
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.pragma_update(None, "journal_mode", "DELETE").unwrap();
+            conn.pragma_update(None, "user_version", future_version)
+                .unwrap();
+        }
+        let original = std::fs::read(&path).unwrap();
+
+        assert!(matches!(
+            Database::new(&directory),
+            Err(CrmError::Database(message)) if message.contains("newer than")
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        let conn = Connection::open(&path).unwrap();
+        assert_eq!(
+            Database::read_schema_version(&conn).unwrap(),
+            future_version
+        );
+        let mode: String = conn
+            .pragma_query_value(None, "journal_mode", |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode, "delete");
+
+        drop(conn);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn migration_propagates_schema_version_read_errors() {
+        let mut db = in_memory_database();
+        db.conn.pragma_update(None, "user_version", -1).unwrap();
+        let read_error = db.schema_version().unwrap_err().to_string();
+
+        assert_eq!(db.run_migrations().unwrap_err().to_string(), read_error);
+        let version: i64 = db
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, -1);
+    }
+
+    #[test]
+    fn migration_failure_rolls_back_the_step_and_resumes_at_its_version() {
+        let mut db = in_memory_database();
+        db.conn
+            .execute_batch(
+                "
+                CREATE TABLE contacts (id TEXT PRIMARY KEY, deleted_at TEXT);
+                CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT);
+                CREATE TABLE migration_probe (key TEXT);
+                CREATE TRIGGER reject_default_owner BEFORE INSERT ON settings
+                WHEN NEW.key = 'default_owner'
+                BEGIN
+                    INSERT INTO migration_probe (key) VALUES (NEW.key);
+                    SELECT RAISE(FAIL, 'injected migration failure');
+                END;
+                PRAGMA user_version = 12;
+                ",
+            )
+            .unwrap();
+
+        let error = db.run_migrations().unwrap_err().to_string();
+        assert!(error.contains("injected migration failure"), "{error}");
+        assert_eq!(db.schema_version().unwrap(), 13);
+        let migrations = Migrations { conn: &db.conn };
+        assert!(migrations.table_exists("saved_views").unwrap());
+        assert!(!migrations
+            .table_has_columns("contacts", &["owner"])
+            .unwrap());
+        let probe_rows: u32 = db
+            .conn
+            .query_row("SELECT COUNT(*) FROM migration_probe", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(probe_rows, 0);
+
+        db.conn
+            .execute_batch("DROP TRIGGER reject_default_owner;")
+            .unwrap();
+        db.run_migrations().unwrap();
+        assert_eq!(db.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+        let migrations = Migrations { conn: &db.conn };
+        assert!(migrations
+            .table_has_columns("contacts", &["owner"])
+            .unwrap());
+    }
+
+    #[test]
+    fn migration_scrubs_legacy_mail_passwords_and_preserves_unrelated_history() {
+        let mut db = in_memory_database();
+        db.run_migrations().unwrap();
+        db.conn
+            .execute_batch(
+                "
+                INSERT INTO settings (key, value, updated_at) VALUES
+                    ('smtp_password', 'synthetic-mail-smtp', ''),
+                    ('imap_password', 'synthetic-mail-imap', '');
+                UPDATE settings SET value = 'dark' WHERE key = 'theme';
+                INSERT INTO audit_log
+                    (id, actor_type, action, entity_type, entity_id, before_json, after_json,
+                     created_at, device_id)
+                VALUES
+                    ('a1', 'desktop_app', 'update', 'setting', 'smtp_password',
+                     'synthetic-audit-before', 'synthetic-audit-after', '', 'fixture'),
+                    ('a2', 'desktop_app', 'update', 'setting', 'imap_password',
+                     'synthetic-audit-before', '', '', 'fixture'),
+                    ('a3', 'desktop_app', 'update', 'setting', 'theme',
+                     'light', 'dark', '', 'fixture'),
+                    ('a4', 'desktop_app', 'update', 'contact', 'smtp_password',
+                     'preserve-before', 'preserve-after', '', 'fixture');
+                INSERT INTO sync_changelog
+                    (entity_type, entity_id, field_name, old_value, new_value, timestamp, device_id)
+                VALUES
+                    ('setting', 'smtp_password', 'smtp_password',
+                     'synthetic-sync-before', 'synthetic-sync-after', '', 'fixture'),
+                    ('setting', 'imap_password', 'imap_password',
+                     NULL, 'synthetic-sync-after', '', 'fixture'),
+                    ('setting', 'theme', 'theme', 'light', 'dark', '', 'fixture'),
+                    ('contact', 'fixture-contact', 'smtp_password',
+                     'preserve-before', 'preserve-after', '', 'fixture');
+                PRAGMA user_version = 15;
+                ",
+            )
+            .unwrap();
+
+        db.run_migrations().unwrap();
+        assert_eq!(db.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+        for (sql, expected_count) in [
+            (
+                "SELECT COUNT(*) FROM settings WHERE key IN ('imap_password', 'smtp_password')",
+                0,
+            ),
+            (
+                "SELECT COUNT(*) FROM settings WHERE key = 'theme' AND value = 'dark'",
+                1,
+            ),
+            (
+                "SELECT COUNT(*) FROM audit_log WHERE before_json IS NULL AND after_json IS NULL",
+                2,
+            ),
+            (
+                "SELECT COUNT(*) FROM audit_log WHERE after_json IN ('dark', 'preserve-after')",
+                2,
+            ),
+            (
+                "SELECT COUNT(*) FROM sync_changelog WHERE old_value IS NULL AND new_value IS NULL",
+                2,
+            ),
+            (
+                "SELECT COUNT(*) FROM sync_changelog WHERE new_value IN ('dark', 'preserve-after')",
+                2,
+            ),
+        ] {
+            let count: u32 = db.conn.query_row(sql, [], |row| row.get(0)).unwrap();
+            assert_eq!(count, expected_count);
+        }
+    }
+
+    #[test]
+    fn migration_v17_observes_only_current_stages_and_never_replays_moves() {
+        let mut db = in_memory_database();
+        let migrations = Migrations { conn: &db.conn };
+        for migrate in &Migrations::STEPS[..16] {
+            migrate(&migrations).unwrap();
+        }
+        db.conn
+            .execute_batch(
+                "PRAGMA user_version = 16;
+                 INSERT INTO deals (id, stage, created_at, updated_at, deleted_at) VALUES
+                     ('active', ' pRoPoSAL ', '2000-01-01', '2000-02-01', NULL),
+                     ('deleted', 'Lead', '2000-01-01', '2000-02-01', '2000-03-01');",
+            )
+            .unwrap();
+        db.run_migrations().unwrap();
+        assert_eq!(db.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+        let first = db
+            .conn
+            .query_row(
+                "SELECT deal_id, from_stage, to_stage, recorded_at FROM deal_stage_history",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            (first.0.as_str(), first.1, first.2.as_str()),
+            ("active", None, "Proposal")
+        );
+        assert!(chrono::DateTime::parse_from_rfc3339(&first.3).is_ok());
+        assert!(!first.3.starts_with("2000-"));
+        let original: String = db
+            .conn
+            .query_row("SELECT stage FROM deals WHERE id = 'active'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(original, " pRoPoSAL ");
+        db.conn
+            .execute_batch(
+                "UPDATE deals SET stage = 'proposal' WHERE id = 'active';
+                 UPDATE deals SET stage = 'neGOTiaTion' WHERE id = 'active';
+                 UPDATE deals SET stage = 'Qualified' WHERE id = 'deleted';
+                 UPDATE deals SET deleted_at = NULL WHERE id = 'deleted';
+                 PRAGMA user_version = 16;",
+            )
+            .unwrap();
+        db.run_migrations().unwrap();
+        let counts: (i64, i64) = db
+            .conn
+            .query_row(
+                "SELECT COUNT(*), COUNT(from_stage) FROM deal_stage_history",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(counts, (3, 1));
+        let report = super::super::reporting::get_pipeline_conversion_report(&db.conn).unwrap();
+        let pairs = report
+            .transition_metrics
+            .iter()
+            .map(|pair| (pair.from_count, pair.to_count))
+            .collect::<Vec<_>>();
+        assert_eq!(pairs, [(0, 0), (1, 0), (1, 1), (1, 0), (1, 0)]);
+    }
+
+    #[test]
+    fn migration_replay_preserves_soft_deleted_legacy_links() {
+        let mut db = in_memory_database();
+        db.run_migrations().unwrap();
+        db.conn
+            .execute_batch(
+                "
+                INSERT INTO contacts (id, created_at, updated_at)
+                VALUES ('c', '2026-01-01', '2026-01-01');
+                INSERT INTO deals (id, contact_id, created_at, updated_at)
+                VALUES ('d', 'c', '2026-01-01', '2026-01-01');
+                INSERT INTO activities (id, contact_id, deal_id, created_at, updated_at)
+                VALUES ('a', 'c', 'd', '2026-01-01', '2026-01-01');
+                PRAGMA user_version = 6;
+                ",
+            )
+            .unwrap();
+        db.run_migrations().unwrap();
+        db.conn
+            .execute_batch(
+                "
+                UPDATE deal_contacts SET deleted_at = '2026-01-02';
+                UPDATE activity_links SET deleted_at = '2026-01-02';
+                PRAGMA user_version = 6;
+                ",
+            )
+            .unwrap();
+
+        db.run_migrations().unwrap();
+        assert_eq!(db.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+        for (table, expected_count) in [("deal_contacts", 1), ("activity_links", 2)] {
+            let counts: (u32, u32) = db
+                .conn
+                .query_row(
+                    &format!("SELECT COUNT(*), COUNT(deleted_at) FROM {table}"),
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(counts, (expected_count, expected_count));
+        }
     }
 }

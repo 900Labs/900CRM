@@ -17,9 +17,8 @@ use crate::services::deal_relationships::{
 };
 use crate::storage::{
     self,
-    activities::Activity,
+    activities::{Activity, ActivityDayLabels, ActivityDayScheduleRow},
     audit::AuditLogEntry,
-    contacts::ContactListParams,
     custom_fields::{
         CustomFieldDefinition, CustomFieldValue, EntityCustomFieldValue, EntityTypeCustomFieldValue,
     },
@@ -56,29 +55,40 @@ use crate::utils::{
         JsonImportPreview, NoteCsvRow, OrganizationCsvRow, TagDefinitionCsvRow, TagLinkCsvRow,
         CUSTOM_FIELD_PREFIX,
     },
-    datetime::now_iso8601,
+    datetime::local_today,
     errors::{CrmError, CrmResult as InternalCrmResult},
     uuid::new_uuid,
 };
 
 mod activity_relationships;
+mod activity_series;
 mod audit;
 mod backup;
+pub mod calendar;
 mod contacts;
 mod deal_relationships;
 mod external_client_permissions;
 mod external_clients;
+pub mod folder_merge;
 mod import_rollback;
+mod import_rows;
+use import_rows::ImportedRow;
 mod links;
 mod migration_readiness;
 mod notes_tags;
 mod organizations;
+pub mod pocket;
 mod proposed_actions;
+pub mod quotes;
 mod saved_views;
 mod search;
+pub mod seller_rules;
 mod settings;
 
-pub use backup::{LocalBackup, LocalBackupMetadata, LocalBackupValidation, LocalRestoreResult};
+pub use activity_series::ActivitySeriesFrequency;
+pub use backup::{
+    LocalBackup, LocalBackupMetadata, LocalBackupValidation, LocalRestoreError, LocalRestoreResult,
+};
 pub use import_rollback::{ImportRollbackPlan, ImportRollbackResult};
 pub use migration_readiness::NormalizationMigrationPreflight;
 pub use notes_tags::TagColorUpdate;
@@ -123,6 +133,8 @@ pub struct ImportPreflightReport {
     pub total_rows: u32,
     pub duplicate_warning_count: u32,
     pub warnings: Vec<ImportDuplicateWarning>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub validation_errors: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -145,21 +157,58 @@ pub struct SyncStatus {
     pub pending_changes: u32,
 }
 
+/// A new activity and the relationships and completion state to save with it.
+#[derive(Debug, Default)]
+pub struct NewActivity {
+    pub activity_type: String,
+    pub title: String,
+    pub description: Option<String>,
+    pub due_date: Option<String>,
+    pub contact_id: Option<String>,
+    pub deal_id: Option<String>,
+    pub organization_id: Option<String>,
+    pub completed: bool,
+}
+
 pub struct CrmCore {
     pub(crate) engine: CrmEngine,
     pub(crate) db: storage::Database,
     pub(crate) device_id: String,
+    merge_preview_nonce: String,
 }
 
 impl CrmCore {
     pub fn open(app_data_dir: &Path) -> CrmResult<Self> {
-        let db = storage::Database::new(app_data_dir)?;
+        Self::from_database(storage::Database::new(app_data_dir)?)
+    }
+
+    /// Reopen a known plaintext workspace without creating a replacement for a missing file.
+    pub fn open_existing_workspace(app_data_dir: &Path) -> CrmResult<Self> {
+        Self::from_database(storage::Database::open_existing(app_data_dir)?)
+    }
+
+    /// Inspect an existing workspace before deciding whether to prompt for its passphrase.
+    pub fn workspace_is_encrypted(app_data_dir: &Path) -> CrmResult<bool> {
+        storage::Database::workspace_is_encrypted(app_data_dir)
+    }
+
+    /// Open an existing SQLCipher workspace with its passphrase.
+    pub fn open_with_key(app_data_dir: &Path, key: &str) -> CrmResult<Self> {
+        Self::from_database(storage::Database::new_with_key(app_data_dir, key)?)
+    }
+
+    pub fn workspace_encrypted(&self) -> bool {
+        self.db.encryption_key().is_some()
+    }
+
+    fn from_database(db: storage::Database) -> CrmResult<Self> {
         let device_id = load_or_create_device_id(&db)?;
 
         Ok(Self {
             engine: CrmEngine::new(),
             db,
             device_id,
+            merge_preview_nonce: new_uuid(),
         })
     }
 
@@ -210,7 +259,7 @@ impl CrmCore {
             self.engine.default_probability(stage_name)
         });
         let device_id = self.device_id.clone();
-        let tx = self.db.conn.unchecked_transaction()?;
+        let tx = self.db.conn.savepoint()?;
         let deal = storage::deals::create_deal(
             &tx,
             &title,
@@ -284,6 +333,7 @@ impl CrmCore {
         organization_id: Option<Option<String>>,
         notes: Option<String>,
     ) -> CrmResult<Deal> {
+        deal_engine::validate_deal_value(value)?;
         let expected_close = normalize_optional_update_string(expected_close);
         let contact_id = normalize_optional_update_string(contact_id);
         let organization_id = organization_id.map(normalize_optional_string);
@@ -295,7 +345,7 @@ impl CrmCore {
         }
         let before = storage::deals::get_deal(&self.db.conn, id)?;
         let device_id = self.device_id.clone();
-        let tx = self.db.conn.unchecked_transaction()?;
+        let tx = self.db.conn.savepoint()?;
         let deal = storage::deals::update_deal(
             &tx,
             id,
@@ -354,7 +404,7 @@ impl CrmCore {
     pub fn delete_deal(&mut self, id: &str) -> CrmResult<()> {
         let before = storage::deals::get_deal(&self.db.conn, id)?;
         let device_id = self.device_id.clone();
-        let tx = self.db.conn.unchecked_transaction()?;
+        let tx = self.db.conn.savepoint()?;
         storage::deals::soft_delete_deal(&tx, id)?;
         storage::sync::record_change(&tx, "deal", id, "__delete__", Some(id), None, &device_id)?;
         record_audit_json(
@@ -384,21 +434,21 @@ impl CrmCore {
         contact_id: Option<String>,
         deal_id: Option<String>,
     ) -> CrmResult<Activity> {
-        activity_engine::validate_activity_for_create(&title, &activity_type)?;
-        let contact_id = normalize_optional_string(contact_id);
-        let deal_id = normalize_optional_string(deal_id);
-        let device_id = self.device_id.clone();
-        let tx = self.db.conn.unchecked_transaction()?;
-        let activity = create_activity_in_transaction(
-            &tx,
-            &device_id,
-            &activity_type,
-            &title,
-            description.as_deref(),
-            due_date.as_deref(),
-            contact_id.as_deref(),
-            deal_id.as_deref(),
-        )?;
+        self.create_activity_with_context(NewActivity {
+            activity_type,
+            title,
+            description,
+            due_date,
+            contact_id,
+            deal_id,
+            ..Default::default()
+        })
+    }
+
+    /// Keep a completed log and all its history links in the same savepoint.
+    pub fn create_activity_with_context(&mut self, input: NewActivity) -> CrmResult<Activity> {
+        let tx = self.db.conn.savepoint()?;
+        let activity = create_activity_with_context_in_transaction(&tx, &self.device_id, &input)?;
         tx.commit()?;
         Ok(activity)
     }
@@ -419,8 +469,57 @@ impl CrmCore {
         storage::activities::list_activities_windowed(&self.db.conn, limit, offset)
     }
 
+    pub fn list_activity_day_schedule(&self) -> CrmResult<Vec<ActivityDayScheduleRow>> {
+        storage::activities::list_activity_day_schedule(&self.db.conn)
+    }
+
+    pub fn get_activity_day_rows(&self, ids: &[String]) -> CrmResult<Vec<Activity>> {
+        storage::activities::get_activity_day_rows(&self.db.conn, ids)
+    }
+
+    pub fn get_activity_day_labels(&self, ids: &[String]) -> CrmResult<ActivityDayLabels> {
+        storage::activities::get_activity_day_labels(&self.db.conn, ids)
+    }
+
     pub fn list_activities_for_deal_ids(&self, deal_ids: Vec<String>) -> CrmResult<Vec<Activity>> {
         storage::activities::list_activities_for_deal_ids(&self.db.conn, &deal_ids)
+    }
+
+    pub fn list_activities_for_deal_ids_windowed(
+        &self,
+        deal_ids: &[String],
+        limit: Option<u32>,
+        offset: u32,
+    ) -> CrmResult<Vec<Activity>> {
+        storage::activities::list_activities_for_deal_ids_windowed(
+            &self.db.conn,
+            deal_ids,
+            limit,
+            offset,
+        )
+    }
+
+    pub fn list_activities_for_entity_windowed(
+        &self,
+        entity_type: &str,
+        entity_id: &str,
+        limit: u32,
+        offset: u32,
+    ) -> CrmResult<Vec<Activity>> {
+        if !matches!(entity_type, "contact" | "organization" | "deal")
+            || entity_id.trim().is_empty()
+        {
+            return Err(CrmError::InvalidInput(
+                "Activity relationship must identify a contact, organization, or deal".into(),
+            ));
+        }
+        storage::activities::list_activities_for_entity_windowed(
+            &self.db.conn,
+            entity_type,
+            entity_id,
+            limit,
+            offset,
+        )
     }
 
     pub fn list_activities_for_contact(&self, contact_id: &str) -> CrmResult<Vec<Activity>> {
@@ -433,6 +532,28 @@ impl CrmCore {
 
     pub fn list_upcoming_activities(&self, limit: u32) -> CrmResult<Vec<Activity>> {
         storage::activities::list_upcoming_activities(&self.db.conn, limit)
+    }
+
+    pub fn list_reminder_activities_windowed(
+        &self,
+        after: &str,
+        before: &str,
+        limit: u32,
+        offset: u32,
+    ) -> CrmResult<Vec<Activity>> {
+        let invalid_window = || CrmError::InvalidInput("Invalid reminder time window".into());
+        let after = chrono::DateTime::parse_from_rfc3339(after).map_err(|_| invalid_window())?;
+        let before = chrono::DateTime::parse_from_rfc3339(before).map_err(|_| invalid_window())?;
+        if after > before {
+            return Err(invalid_window());
+        }
+        storage::activities::list_reminder_activities_windowed(
+            &self.db.conn,
+            after.timestamp_millis(),
+            before.timestamp_millis(),
+            limit,
+            offset,
+        )
     }
 
     pub fn mark_activity_complete(&mut self, id: &str) -> CrmResult<Activity> {
@@ -467,7 +588,7 @@ impl CrmCore {
         }
         let before = storage::activities::get_activity(&self.db.conn, id)?;
         let device_id = self.device_id.clone();
-        let tx = self.db.conn.unchecked_transaction()?;
+        let tx = self.db.conn.savepoint()?;
         let activity = storage::activities::update_activity(
             &tx,
             id,
@@ -507,7 +628,7 @@ impl CrmCore {
     pub fn delete_activity(&mut self, id: &str) -> CrmResult<()> {
         let before = storage::activities::get_activity(&self.db.conn, id)?;
         let device_id = self.device_id.clone();
-        let tx = self.db.conn.unchecked_transaction()?;
+        let tx = self.db.conn.savepoint()?;
         storage::activities::soft_delete_activity(&tx, id)?;
         storage::sync::record_change(
             &tx,
@@ -543,9 +664,8 @@ impl CrmCore {
         let weighted_pipeline = deal_engine::calculate_weighted_pipeline(&pipeline_summaries);
         let win_rate = deal_engine::calculate_win_rate(&pipeline_summaries);
         let activity_stats = activity_engine::get_activity_stats(&self.db.conn)?;
-        let now = now_iso8601();
-        let counts =
-            storage::dashboard::get_dashboard_counts(&self.db.conn, &format!("{}%", &now[..7]))?;
+        let month = local_today().format("%Y-%m");
+        let counts = storage::dashboard::get_dashboard_counts(&self.db.conn, &format!("{month}%"))?;
         let pipeline_value_by_currency =
             storage::dashboard::get_pipeline_value_by_currency(&self.db.conn)?;
 
@@ -580,7 +700,7 @@ impl CrmCore {
         sort_order: Option<i32>,
     ) -> CrmResult<CustomFieldDefinition> {
         let device_id = self.device_id.clone();
-        let tx = self.db.conn.unchecked_transaction()?;
+        let tx = self.db.conn.savepoint()?;
         let definition = storage::custom_fields::create_definition(
             &tx,
             &entity_type,
@@ -657,7 +777,7 @@ impl CrmCore {
     pub fn delete_custom_field_def(&mut self, id: &str) -> CrmResult<()> {
         let before = storage::custom_fields::get_definition(&self.db.conn, id)?;
         let device_id = self.device_id.clone();
-        let tx = self.db.conn.unchecked_transaction()?;
+        let tx = self.db.conn.savepoint()?;
         storage::custom_fields::delete_definition(&tx, id)?;
         storage::sync::record_change(
             &tx,
@@ -692,7 +812,7 @@ impl CrmCore {
         self.ensure_custom_field_entity_exists(&definition.entity_type, &entity_id)?;
 
         let device_id = self.device_id.clone();
-        let tx = self.db.conn.unchecked_transaction()?;
+        let tx = self.db.conn.savepoint()?;
         let field_value =
             storage::custom_fields::set_value(&tx, &field_def_id, &entity_id, &value)?;
         storage::sync::record_change(
@@ -811,7 +931,7 @@ impl CrmCore {
         entity_id: &str,
     ) -> CrmResult<()> {
         let device_id = self.device_id.clone();
-        let tx = self.db.conn.unchecked_transaction()?;
+        let tx = self.db.conn.savepoint()?;
         let Some(before) =
             storage::custom_fields::get_value_for_entity_field(&tx, field_def_id, entity_id)?
         else {
@@ -886,7 +1006,7 @@ impl CrmCore {
     }
 
     pub fn get_sync_status(&self) -> CrmResult<SyncStatus> {
-        let pending_changes = storage::sync::get_all_pending_changes(&self.db.conn)?.len() as u32;
+        let pending_changes = storage::sync::count_pending_changes(&self.db.conn)?;
         let last_sync_at = storage::sync::get_latest_change_timestamp(&self.db.conn)?;
         let sync_enabled = storage::settings::get_setting(&self.db.conn, "sync_enabled")?
             .map(|s| s.value)
@@ -1008,130 +1128,36 @@ impl CrmCore {
             .collect::<Vec<_>>();
         validate_import_custom_fields(&custom_rows, &custom_targets)?;
 
-        let mut created = 0u32;
-        let mut merged = 0u32;
-        let mut skipped = 0u32;
-        let mut errors = Vec::new();
-        let mut rollback_actions = Vec::new();
-
-        for (row_number, row) in rows {
-            if options.merge_duplicates {
-                match self.find_unique_contact_import_match(&row) {
-                    Ok(Some(contact)) => {
-                        match self.merge_contact_import_row(
+        self.import_rows(
+            rows,
+            |row| row.first_name.clone(),
+            |core, row_number, row| {
+                if options.merge_duplicates {
+                    if let Some(existing) = core.find_unique_contact_import_match(row)? {
+                        let action = core.merge_contact_import_row(
                             row_number,
-                            &contact.id,
-                            &row,
+                            &existing.id,
+                            row,
                             &custom_targets,
-                        ) {
-                            Ok(rollback_action) => {
-                                if let Some(action) = rollback_action {
-                                    rollback_actions.push(action);
-                                }
-                                if let Err(e) = storage::audit::record_audit(
-                                    &self.db.conn,
-                                    ACTOR_IMPORT,
-                                    None,
-                                    "import_row_merge",
-                                    Some("contact"),
-                                    Some(&contact.id),
-                                    None,
-                                    None,
-                                    &self.device_id,
-                                ) {
-                                    errors.push(format!(
-                                        "Row {}: audit record failed: {}",
-                                        row_number, e
-                                    ));
-                                }
-                                merged += 1;
-                                continue;
-                            }
-                            Err(e) => {
-                                errors.push(format!(
-                                    "Row {}: {} ({})",
-                                    row_number, e, row.first_name
-                                ));
-                                skipped += 1;
-                                continue;
-                            }
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(e) => {
-                        errors.push(format!("Row {}: {} ({})", row_number, e, row.first_name));
-                        skipped += 1;
-                        continue;
+                        )?;
+                        core.record_import_row("contact", &existing.id, true)?;
+                        return Ok(ImportedRow::Merged(action));
                     }
                 }
-            }
-
-            match self.create_contact(
-                Some("person".to_string()),
-                Some(row.first_name.clone()),
-                row.last_name.clone(),
-                row.org_name.clone(),
-                row.email.clone(),
-                row.phone.clone(),
-                row.address.clone(),
-                row.city.clone(),
-                row.country.clone(),
-                None,
-                row.notes.clone(),
-            ) {
-                Ok(contact) => {
-                    match custom_field_import_updates(&row.custom_fields, &custom_targets).and_then(
-                        |updates| {
-                            self.apply_custom_field_import_updates(&contact.id, &updates)?;
-                            self.custom_field_snapshot("contact", &contact.id)
-                        },
-                    ) {
-                        Ok(custom_fields) => {
-                            rollback_actions.push(
-                                import_rollback::ImportRollbackAction::created_contact(
-                                    row_number,
-                                    &contact,
-                                    custom_fields,
-                                ),
-                            );
-                            if let Err(e) = storage::audit::record_audit(
-                                &self.db.conn,
-                                ACTOR_IMPORT,
-                                None,
-                                "import_row",
-                                Some("contact"),
-                                Some(&contact.id),
-                                None,
-                                None,
-                                &self.device_id,
-                            ) {
-                                errors.push(format!(
-                                    "Row {}: audit record failed: {}",
-                                    row_number, e
-                                ));
-                            }
-                            created += 1;
-                        }
-                        Err(e) => {
-                            errors.push(format!("Row {}: {} ({})", row_number, e, row.first_name));
-                            skipped += 1;
-                        }
-                    }
-                }
-                Err(e) => {
-                    errors.push(format!("Row {}: {} ({})", row_number, e, row.first_name));
-                    skipped += 1;
-                }
-            }
-        }
-
-        Ok(ImportResult {
-            created,
-            merged,
-            skipped,
-            errors,
-            rollback_plan: import_rollback::ImportRollbackPlan::from_actions(rollback_actions),
-        })
+                let entity = core.create_import_contact(row)?;
+                let updates = custom_field_import_updates(&row.custom_fields, &custom_targets)?;
+                core.apply_custom_field_import_updates(&entity.id, &updates)?;
+                let custom_fields = core.custom_field_snapshot("contact", &entity.id)?;
+                core.record_import_row("contact", &entity.id, false)?;
+                Ok(ImportedRow::Created(
+                    import_rollback::ImportRollbackAction::created_contact(
+                        row_number,
+                        &entity,
+                        custom_fields,
+                    ),
+                ))
+            },
+        )
     }
 
     fn find_unique_contact_import_match(
@@ -1152,6 +1178,10 @@ impl CrmCore {
             {
                 matches.insert(contact.id.clone(), contact);
             }
+        }
+
+        if let Some(contact_type) = row.contact_type.as_deref() {
+            matches.retain(|_, contact| contact.contact_type == contact_type);
         }
 
         match matches.len() {
@@ -1295,6 +1325,13 @@ impl CrmCore {
                 for contact in
                     storage::contacts::find_active_contacts_by_email(&self.db.conn, &email)?
                 {
+                    if row
+                        .contact_type
+                        .as_ref()
+                        .is_some_and(|kind| kind != &contact.contact_type)
+                    {
+                        continue;
+                    }
                     warnings.push(import_duplicate_warning(
                         "contacts",
                         *row_number,
@@ -1312,6 +1349,13 @@ impl CrmCore {
                 for contact in
                     storage::contacts::find_active_contacts_by_phone(&self.db.conn, &phone)?
                 {
+                    if row
+                        .contact_type
+                        .as_ref()
+                        .is_some_and(|kind| kind != &contact.contact_type)
+                    {
+                        continue;
+                    }
                     warnings.push(import_duplicate_warning(
                         "contacts",
                         *row_number,
@@ -1344,43 +1388,60 @@ impl CrmCore {
         Ok(count)
     }
 
+    fn create_import_contact(
+        &mut self,
+        row: &ContactCsvRow,
+    ) -> CrmResult<storage::contacts::Contact> {
+        self.create_contact_with_lifecycle(
+            row.contact_type.clone(),
+            Some(row.first_name.clone()),
+            row.last_name.clone(),
+            row.org_name.clone(),
+            row.email.clone(),
+            row.phone.clone(),
+            row.address.clone(),
+            row.city.clone(),
+            row.country.clone(),
+            // Exported organization IDs are workspace-local references.
+            None,
+            row.notes.clone(),
+            row.lifecycle.clone(),
+            row.owner.clone(),
+        )
+    }
+
     fn export_contact_rows(&self) -> CrmResult<Vec<ContactCsvRow>> {
-        let custom_targets = self.custom_field_import_targets("contact")?;
+        let tx = self.db.conn.unchecked_transaction()?;
+        let custom_targets = custom_field_targets(storage::custom_fields::list_definitions(
+            &tx,
+            Some("contact"),
+        )?);
         let field_targets = custom_targets
             .iter()
             .map(|(target, field_def_id)| (field_def_id.clone(), target.clone()))
             .collect::<BTreeMap<_, _>>();
-        let custom_values = self
-            .list_custom_field_values_for_type("contact")?
+        let custom_values = storage::custom_fields::list_values_for_entity_type(&tx, "contact")?
             .into_iter()
             .map(|value| ((value.entity_id, value.field_def_id), value.value))
             .collect::<BTreeMap<_, _>>();
-        let params = ContactListParams {
-            page: 1,
-            per_page: 100_000,
-            sort_by: "first_name".to_string(),
-            sort_dir: "asc".to_string(),
-            filter_type: None,
-            filter_lifecycle: None,
-            filter_owner: None,
-            search_query: None,
-            custom_field_def_id: None,
-            custom_field_query: None,
-        };
-        let result = storage::contacts::list_contacts(&self.db.conn, &params)?;
-        Ok(result
-            .contacts
-            .iter()
+        let contacts = storage::contacts::list_all_active_contacts(&tx)?;
+        tx.commit()?;
+        Ok(contacts
+            .into_iter()
             .map(|c| ContactCsvRow {
-                first_name: c.first_name.clone(),
-                last_name: Some(c.last_name.clone()).filter(|s| !s.is_empty()),
-                org_name: Some(c.org_name.clone()).filter(|s| !s.is_empty()),
-                email: Some(c.email.clone()).filter(|s| !s.is_empty()),
-                phone: Some(c.phone.clone()).filter(|s| !s.is_empty()),
-                address: Some(c.address.clone()).filter(|s| !s.is_empty()),
-                city: Some(c.city.clone()).filter(|s| !s.is_empty()),
-                country: Some(c.country.clone()).filter(|s| !s.is_empty()),
-                notes: Some(c.notes.clone()).filter(|s| !s.is_empty()),
+                first_name: c.first_name,
+                last_name: Some(c.last_name).filter(|s| !s.is_empty()),
+                org_name: Some(c.org_name).filter(|s| !s.is_empty()),
+                email: Some(c.email).filter(|s| !s.is_empty()),
+                phone: Some(c.phone).filter(|s| !s.is_empty()),
+                address: Some(c.address).filter(|s| !s.is_empty()),
+                city: Some(c.city).filter(|s| !s.is_empty()),
+                country: Some(c.country).filter(|s| !s.is_empty()),
+                notes: Some(c.notes).filter(|s| !s.is_empty()),
+                contact_type: Some(c.contact_type),
+                lifecycle: Some(c.lifecycle),
+                owner: c.owner,
+                organization_id: c.organization_id,
                 custom_fields: field_targets
                     .iter()
                     .map(|(field_def_id, target)| {
@@ -1494,130 +1555,48 @@ impl CrmCore {
             .collect::<Vec<_>>();
         validate_import_custom_fields(&custom_rows, &custom_targets)?;
 
-        let mut created = 0u32;
-        let mut merged = 0u32;
-        let mut skipped = 0u32;
-        let mut errors = Vec::new();
-        let mut rollback_actions = Vec::new();
-
-        for (row_number, row) in rows {
-            if options.merge_duplicates {
-                match self.find_unique_deal_import_match(&row) {
-                    Ok(Some(deal)) => {
-                        match self.merge_deal_import_row(
+        self.import_rows(
+            rows,
+            |row| row.title.clone(),
+            |core, row_number, row| {
+                let value = parse_deal_import_value(row.value.as_deref())?;
+                if options.merge_duplicates {
+                    if let Some(existing) = core.find_unique_deal_import_match(row)? {
+                        let action = core.merge_deal_import_row(
                             row_number,
-                            &deal.id,
-                            &row,
+                            &existing.id,
+                            row,
+                            value,
                             &custom_targets,
-                        ) {
-                            Ok(rollback_action) => {
-                                if let Some(action) = rollback_action {
-                                    rollback_actions.push(action);
-                                }
-                                if let Err(e) = storage::audit::record_audit(
-                                    &self.db.conn,
-                                    ACTOR_IMPORT,
-                                    None,
-                                    "import_row_merge",
-                                    Some("deal"),
-                                    Some(&deal.id),
-                                    None,
-                                    None,
-                                    &self.device_id,
-                                ) {
-                                    errors.push(format!(
-                                        "Row {}: audit record failed: {}",
-                                        row_number, e
-                                    ));
-                                }
-                                merged += 1;
-                                continue;
-                            }
-                            Err(e) => {
-                                errors.push(format!("Row {}: {} ({})", row_number, e, row.title));
-                                skipped += 1;
-                                continue;
-                            }
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(e) => {
-                        errors.push(format!("Row {}: {} ({})", row_number, e, row.title));
-                        skipped += 1;
-                        continue;
+                        )?;
+                        core.record_import_row("deal", &existing.id, true)?;
+                        return Ok(ImportedRow::Merged(action));
                     }
                 }
-            }
-
-            let value = row
-                .value
-                .as_deref()
-                .and_then(|v| v.trim().parse().ok())
-                .unwrap_or(0.0);
-            match self.create_deal(
-                row.title.clone(),
-                Some(value),
-                row.currency.clone(),
-                row.stage.clone(),
-                Some(0),
-                row.expected_close.clone(),
-                None,
-                None,
-                row.notes.clone(),
-            ) {
-                Ok(deal) => {
-                    match custom_field_import_updates(&row.custom_fields, &custom_targets).and_then(
-                        |updates| {
-                            self.apply_custom_field_import_updates(&deal.id, &updates)?;
-                            self.custom_field_snapshot("deal", &deal.id)
-                        },
-                    ) {
-                        Ok(custom_fields) => {
-                            rollback_actions.push(
-                                import_rollback::ImportRollbackAction::created_deal(
-                                    row_number,
-                                    &deal,
-                                    custom_fields,
-                                ),
-                            );
-                            if let Err(e) = storage::audit::record_audit(
-                                &self.db.conn,
-                                ACTOR_IMPORT,
-                                None,
-                                "import_row",
-                                Some("deal"),
-                                Some(&deal.id),
-                                None,
-                                None,
-                                &self.device_id,
-                            ) {
-                                errors.push(format!(
-                                    "Row {}: audit record failed: {}",
-                                    row_number, e
-                                ));
-                            }
-                            created += 1;
-                        }
-                        Err(e) => {
-                            errors.push(format!("Row {}: {} ({})", row_number, e, row.title));
-                            skipped += 1;
-                        }
-                    }
-                }
-                Err(e) => {
-                    errors.push(format!("Row {}: {} ({})", row_number, e, row.title));
-                    skipped += 1;
-                }
-            }
-        }
-
-        Ok(ImportResult {
-            created,
-            merged,
-            skipped,
-            errors,
-            rollback_plan: import_rollback::ImportRollbackPlan::from_actions(rollback_actions),
-        })
+                let entity = core.create_deal(
+                    row.title.clone(),
+                    value,
+                    row.currency.clone(),
+                    row.stage.clone(),
+                    None,
+                    row.expected_close.clone(),
+                    None,
+                    None,
+                    row.notes.clone(),
+                )?;
+                let updates = custom_field_import_updates(&row.custom_fields, &custom_targets)?;
+                core.apply_custom_field_import_updates(&entity.id, &updates)?;
+                let custom_fields = core.custom_field_snapshot("deal", &entity.id)?;
+                core.record_import_row("deal", &entity.id, false)?;
+                Ok(ImportedRow::Created(
+                    import_rollback::ImportRollbackAction::created_deal(
+                        row_number,
+                        &entity,
+                        custom_fields,
+                    ),
+                ))
+            },
+        )
     }
 
     fn find_unique_deal_import_match(
@@ -1651,6 +1630,7 @@ impl CrmCore {
         row_number: usize,
         deal_id: &str,
         row: &DealCsvRow,
+        value: Option<f64>,
         custom_targets: &BTreeMap<String, String>,
     ) -> CrmResult<Option<import_rollback::ImportRollbackAction>> {
         let existing = self.get_deal(deal_id)?;
@@ -1659,7 +1639,7 @@ impl CrmCore {
             custom_field_import_updates(&row.custom_fields, custom_targets)?;
         let custom_updates =
             custom_field_auto_merge_updates(&before_custom_fields, &incoming_custom_fields);
-        let value = fill_zero_value(existing.value, row.value.as_ref());
+        let value = value.filter(|value| existing.value == 0.0 && *value != 0.0);
         let expected_close =
             fill_blank_option(&existing.expected_close, row.expected_close.as_ref()).map(Some);
         let notes = fill_blank_string(&existing.notes, row.notes.as_ref());
@@ -1753,9 +1733,14 @@ impl CrmCore {
         validate_import_custom_fields(&custom_rows, &custom_targets)?;
 
         let mut warnings = Vec::new();
+        let mut validation_errors = Vec::new();
 
         for (row_number, row) in &rows {
             let title = row.title.trim().to_string();
+            if let Err(error) = parse_deal_import_value(row.value.as_deref()) {
+                validation_errors.push(format!("Row {row_number}: {error} ({title})"));
+                continue;
+            }
             for deal in storage::deals::find_active_deals_by_title(&self.db.conn, &title)? {
                 warnings.push(import_duplicate_warning(
                     "deals",
@@ -1770,7 +1755,10 @@ impl CrmCore {
             }
         }
 
-        Ok(import_preflight_report("deals", rows.len(), warnings))
+        Ok(ImportPreflightReport {
+            validation_errors,
+            ..import_preflight_report("deals", rows.len(), warnings)
+        })
     }
 
     pub fn export_deals_csv(&self, file_path: &str) -> CrmResult<u32> {
@@ -1925,91 +1913,36 @@ impl CrmCore {
             .collect::<Vec<_>>();
         validate_import_custom_fields(&custom_rows, &custom_targets)?;
 
-        let mut created = 0u32;
-        let merged = 0u32;
-        let mut skipped = 0u32;
-        let mut errors = Vec::new();
-        let mut rollback_actions = Vec::new();
-
-        for (row_number, row) in rows {
-            match self.create_activity(
-                row.activity_type.clone(),
-                row.title.clone(),
-                row.description.clone(),
-                row.due_date.clone(),
-                row.contact_id.clone(),
-                row.deal_id.clone(),
-            ) {
-                Ok(activity) => {
-                    let activity = if row.completed.unwrap_or(false) {
-                        self.mark_activity_complete(&activity.id)
-                    } else {
-                        Ok(activity)
-                    };
-
-                    match activity.and_then(|activity| {
-                        custom_field_import_updates(&row.custom_fields, &custom_targets).and_then(
-                            |updates| {
-                                self.apply_custom_field_import_updates(&activity.id, &updates)?;
-                                Ok(activity)
-                            },
-                        )
-                    }) {
-                        Ok(activity) => {
-                            match self.custom_field_snapshot("activity", &activity.id) {
-                                Ok(custom_fields) => {
-                                    rollback_actions.push(
-                                        import_rollback::ImportRollbackAction::created_activity(
-                                            row_number,
-                                            &activity,
-                                            custom_fields,
-                                        ),
-                                    );
-                                    if let Err(e) = storage::audit::record_audit(
-                                        &self.db.conn,
-                                        ACTOR_IMPORT,
-                                        None,
-                                        "import_row",
-                                        Some("activity"),
-                                        Some(&activity.id),
-                                        None,
-                                        None,
-                                        &self.device_id,
-                                    ) {
-                                        errors.push(format!(
-                                            "Row {}: audit record failed: {}",
-                                            row_number, e
-                                        ));
-                                    }
-                                    created += 1;
-                                }
-                                Err(e) => {
-                                    errors
-                                        .push(format!("Row {}: {} ({})", row_number, e, row.title));
-                                    skipped += 1;
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            errors.push(format!("Row {}: {} ({})", row_number, e, row.title));
-                            skipped += 1;
-                        }
-                    }
-                }
-                Err(e) => {
-                    errors.push(format!("Row {}: {} ({})", row_number, e, row.title));
-                    skipped += 1;
-                }
-            }
-        }
-
-        Ok(ImportResult {
-            created,
-            merged,
-            skipped,
-            errors,
-            rollback_plan: import_rollback::ImportRollbackPlan::from_actions(rollback_actions),
-        })
+        self.import_rows(
+            rows,
+            |row| row.title.clone(),
+            |core, row_number, row| {
+                let entity = core.create_activity(
+                    row.activity_type.clone(),
+                    row.title.clone(),
+                    row.description.clone(),
+                    row.due_date.clone(),
+                    row.contact_id.clone(),
+                    row.deal_id.clone(),
+                )?;
+                let entity = if row.completed.unwrap_or(false) {
+                    core.mark_activity_complete(&entity.id)?
+                } else {
+                    entity
+                };
+                let updates = custom_field_import_updates(&row.custom_fields, &custom_targets)?;
+                core.apply_custom_field_import_updates(&entity.id, &updates)?;
+                let custom_fields = core.custom_field_snapshot("activity", &entity.id)?;
+                core.record_import_row("activity", &entity.id, false)?;
+                Ok(ImportedRow::Created(
+                    import_rollback::ImportRollbackAction::created_activity(
+                        row_number,
+                        &entity,
+                        custom_fields,
+                    ),
+                ))
+            },
+        )
     }
 
     pub fn preflight_activities_csv_import(
@@ -2207,66 +2140,14 @@ impl CrmCore {
     }
 
     fn import_note_rows(&mut self, rows: Vec<(usize, NoteCsvRow)>) -> CrmResult<ImportResult> {
-        let mut created = 0u32;
-        let merged = 0u32;
-        let mut skipped = 0u32;
-        let mut errors = Vec::new();
-        let mut rollback_actions = Vec::new();
-
-        for (row_number, row) in rows {
+        self.import_rows(rows, note_row_label, |core, number, row| {
             let (entity_type, entity_id, content) =
-                match validate_note_import_row(&self.db.conn, row_number, &row) {
-                    Ok(values) => values,
-                    Err(e) => {
-                        errors.push(format!(
-                            "Row {}: {} ({})",
-                            row_number,
-                            e,
-                            note_row_label(&row)
-                        ));
-                        skipped += 1;
-                        continue;
-                    }
-                };
-
-            match self.create_note(entity_type, entity_id, content) {
-                Ok(note) => {
-                    rollback_actions.push(import_rollback::ImportRollbackAction::created_note(
-                        row_number, &note,
-                    ));
-                    if let Err(e) = storage::audit::record_audit(
-                        &self.db.conn,
-                        ACTOR_IMPORT,
-                        None,
-                        "import_row",
-                        Some("note"),
-                        Some(&note.id),
-                        None,
-                        None,
-                        &self.device_id,
-                    ) {
-                        errors.push(format!("Row {}: audit record failed: {}", row_number, e));
-                    }
-                    created += 1;
-                }
-                Err(e) => {
-                    errors.push(format!(
-                        "Row {}: {} ({})",
-                        row_number,
-                        e,
-                        note_row_label(&row)
-                    ));
-                    skipped += 1;
-                }
-            }
-        }
-
-        Ok(ImportResult {
-            created,
-            merged,
-            skipped,
-            errors,
-            rollback_plan: import_rollback::ImportRollbackPlan::from_actions(rollback_actions),
+                validate_note_import_row(&core.db.conn, number, row)?;
+            let note = core.create_note(entity_type, entity_id, content)?;
+            core.record_import_row("note", &note.id, false)?;
+            Ok(ImportedRow::Created(
+                import_rollback::ImportRollbackAction::created_note(number, &note),
+            ))
         })
     }
 
@@ -2453,7 +2334,11 @@ impl CrmCore {
                 continue;
             }
 
-            match self.create_tag(name.clone(), color) {
+            match self.with_import_transaction(|core| {
+                let tag = core.create_tag(name.clone(), color)?;
+                core.record_import_row("tag", &tag.id, false)?;
+                Ok(tag)
+            }) {
                 Ok(tag) => {
                     existing_by_name.insert(tag.name.clone(), tag.clone());
                     rollback_actions.push(
@@ -2461,19 +2346,6 @@ impl CrmCore {
                             row_number, &tag,
                         ),
                     );
-                    if let Err(e) = storage::audit::record_audit(
-                        &self.db.conn,
-                        ACTOR_IMPORT,
-                        None,
-                        "import_row",
-                        Some("tag"),
-                        Some(&tag.id),
-                        None,
-                        None,
-                        &self.device_id,
-                    ) {
-                        errors.push(format!("Row {}: audit record failed: {}", row_number, e));
-                    }
                     created += 1;
                 }
                 Err(e) => {
@@ -2709,13 +2581,17 @@ impl CrmCore {
                 continue;
             }
 
-            match self.create_custom_field_def(
-                values.entity_type.clone(),
-                values.field_name.clone(),
-                values.field_type.clone(),
-                values.field_options.clone(),
-                Some(values.sort_order),
-            ) {
+            match self.with_import_transaction(|core| {
+                let definition = core.create_custom_field_def(
+                    values.entity_type.clone(),
+                    values.field_name.clone(),
+                    values.field_type.clone(),
+                    values.field_options.clone(),
+                    Some(values.sort_order),
+                )?;
+                core.record_import_row("custom_field_def", &definition.id, false)?;
+                Ok(definition)
+            }) {
                 Ok(definition) => {
                     existing_by_key.insert(key, definition.clone());
                     rollback_actions.push(
@@ -2724,19 +2600,6 @@ impl CrmCore {
                             &definition,
                         ),
                     );
-                    if let Err(e) = storage::audit::record_audit(
-                        &self.db.conn,
-                        ACTOR_IMPORT,
-                        None,
-                        "import_row",
-                        Some("custom_field_def"),
-                        Some(&definition.id),
-                        None,
-                        None,
-                        &self.device_id,
-                    ) {
-                        errors.push(format!("Row {}: audit record failed: {}", row_number, e));
-                    }
                     created += 1;
                 }
                 Err(e) => {
@@ -2946,103 +2809,32 @@ impl CrmCore {
         &mut self,
         rows: Vec<(usize, TagLinkCsvRow)>,
     ) -> CrmResult<ImportResult> {
-        let mut created = 0u32;
-        let merged = 0u32;
-        let mut skipped = 0u32;
-        let mut errors = Vec::new();
-        let mut rollback_actions = Vec::new();
-
-        for (row_number, row) in rows {
+        self.import_rows(rows, tag_link_row_label, |core, number, row| {
             let (entity_type, entity_id, tag_id) =
-                match validate_tag_link_import_row(&self.db.conn, &row) {
-                    Ok(values) => values,
-                    Err(e) => {
-                        errors.push(format!(
-                            "Row {}: {} ({})",
-                            row_number,
-                            e,
-                            tag_link_row_label(&row)
-                        ));
-                        skipped += 1;
-                        continue;
-                    }
-                };
-
-            match storage::tags::active_tag_link_exists(
-                &self.db.conn,
+                validate_tag_link_import_row(&core.db.conn, row)?;
+            if storage::tags::active_tag_link_exists(
+                &core.db.conn,
                 &entity_type,
                 &entity_id,
                 &tag_id,
-            ) {
-                Ok(true) => {
-                    skipped += 1;
-                    continue;
-                }
-                Ok(false) => {}
-                Err(e) => {
-                    errors.push(format!(
-                        "Row {}: {} ({})",
-                        row_number,
-                        e,
-                        tag_link_row_label(&row)
-                    ));
-                    skipped += 1;
-                    continue;
-                }
+            )? {
+                return Ok(ImportedRow::Skipped);
             }
-
-            match self.apply_tag_to_entity(entity_type.clone(), entity_id.clone(), tag_id.clone()) {
-                Ok(()) => {
-                    let target_link = storage::tags::get_active_target_tag_link(
-                        &self.db.conn,
-                        &entity_type,
-                        &entity_id,
-                        &tag_id,
-                    )?
-                    .ok_or_else(|| {
-                        CrmError::Database(
-                            "Created tag link snapshot could not be found".to_string(),
-                        )
-                    })?;
-                    rollback_actions.push(import_rollback::ImportRollbackAction::created_tag_link(
-                        row_number,
-                        &target_link,
-                    ));
-                    let audit_entity_id =
-                        tag_link_rollback_entity_id(&entity_type, &entity_id, &tag_id);
-                    if let Err(e) = storage::audit::record_audit(
-                        &self.db.conn,
-                        ACTOR_IMPORT,
-                        None,
-                        "import_row",
-                        Some("tag_link"),
-                        Some(&audit_entity_id),
-                        None,
-                        None,
-                        &self.device_id,
-                    ) {
-                        errors.push(format!("Row {}: audit record failed: {}", row_number, e));
-                    }
-                    created += 1;
-                }
-                Err(e) => {
-                    errors.push(format!(
-                        "Row {}: {} ({})",
-                        row_number,
-                        e,
-                        tag_link_row_label(&row)
-                    ));
-                    skipped += 1;
-                }
-            }
-        }
-
-        Ok(ImportResult {
-            created,
-            merged,
-            skipped,
-            errors,
-            rollback_plan: import_rollback::ImportRollbackPlan::from_actions(rollback_actions),
+            core.apply_tag_to_entity(entity_type.clone(), entity_id.clone(), tag_id.clone())?;
+            let link = storage::tags::get_active_target_tag_link(
+                &core.db.conn,
+                &entity_type,
+                &entity_id,
+                &tag_id,
+            )?
+            .ok_or_else(|| {
+                CrmError::Database("Created tag link snapshot could not be found".to_string())
+            })?;
+            let id = tag_link_rollback_entity_id(&entity_type, &entity_id, &tag_id);
+            core.record_import_row("tag_link", &id, false)?;
+            Ok(ImportedRow::Created(
+                import_rollback::ImportRollbackAction::created_tag_link(number, &link),
+            ))
         })
     }
 
@@ -3226,127 +3018,48 @@ impl CrmCore {
             .collect::<Vec<_>>();
         validate_import_custom_fields(&custom_rows, &custom_targets)?;
 
-        let mut created = 0u32;
-        let mut merged = 0u32;
-        let mut skipped = 0u32;
-        let mut errors = Vec::new();
-        let mut rollback_actions = Vec::new();
-
-        for (row_number, row) in rows {
-            if options.merge_duplicates {
-                match self.find_unique_organization_import_match(&row) {
-                    Ok(Some(organization)) => {
-                        match self.merge_organization_import_row(
+        self.import_rows(
+            rows,
+            |row| row.name.clone(),
+            |core, row_number, row| {
+                if options.merge_duplicates {
+                    if let Some(existing) = core.find_unique_organization_import_match(row)? {
+                        let action = core.merge_organization_import_row(
                             row_number,
-                            &organization.id,
-                            &row,
+                            &existing.id,
+                            row,
                             &custom_targets,
-                        ) {
-                            Ok(rollback_action) => {
-                                if let Some(action) = rollback_action {
-                                    rollback_actions.push(action);
-                                }
-                                if let Err(e) = storage::audit::record_audit(
-                                    &self.db.conn,
-                                    ACTOR_IMPORT,
-                                    None,
-                                    "import_row_merge",
-                                    Some("organization"),
-                                    Some(&organization.id),
-                                    None,
-                                    None,
-                                    &self.device_id,
-                                ) {
-                                    errors.push(format!(
-                                        "Row {}: audit record failed: {}",
-                                        row_number, e
-                                    ));
-                                }
-                                merged += 1;
-                                continue;
-                            }
-                            Err(e) => {
-                                errors.push(format!("Row {}: {} ({})", row_number, e, row.name));
-                                skipped += 1;
-                                continue;
-                            }
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(e) => {
-                        errors.push(format!("Row {}: {} ({})", row_number, e, row.name));
-                        skipped += 1;
-                        continue;
+                        )?;
+                        core.record_import_row("organization", &existing.id, true)?;
+                        return Ok(ImportedRow::Merged(action));
                     }
                 }
-            }
-
-            match self.create_organization(
-                row.name.clone(),
-                row.email.clone(),
-                row.phone.clone(),
-                row.website.clone(),
-                row.address_line1.clone(),
-                row.address_line2.clone(),
-                row.city.clone(),
-                row.region.clone(),
-                row.country.clone(),
-                row.postal_code.clone(),
-                row.description.clone(),
-            ) {
-                Ok(organization) => {
-                    match custom_field_import_updates(&row.custom_fields, &custom_targets).and_then(
-                        |updates| {
-                            self.apply_custom_field_import_updates(&organization.id, &updates)?;
-                            self.custom_field_snapshot("organization", &organization.id)
-                        },
-                    ) {
-                        Ok(custom_fields) => {
-                            rollback_actions.push(
-                                import_rollback::ImportRollbackAction::created_organization(
-                                    row_number,
-                                    &organization,
-                                    custom_fields,
-                                ),
-                            );
-                            if let Err(e) = storage::audit::record_audit(
-                                &self.db.conn,
-                                ACTOR_IMPORT,
-                                None,
-                                "import_row",
-                                Some("organization"),
-                                Some(&organization.id),
-                                None,
-                                None,
-                                &self.device_id,
-                            ) {
-                                errors.push(format!(
-                                    "Row {}: audit record failed: {}",
-                                    row_number, e
-                                ));
-                            }
-                            created += 1;
-                        }
-                        Err(e) => {
-                            errors.push(format!("Row {}: {} ({})", row_number, e, row.name));
-                            skipped += 1;
-                        }
-                    }
-                }
-                Err(e) => {
-                    errors.push(format!("Row {}: {} ({})", row_number, e, row.name));
-                    skipped += 1;
-                }
-            }
-        }
-
-        Ok(ImportResult {
-            created,
-            merged,
-            skipped,
-            errors,
-            rollback_plan: import_rollback::ImportRollbackPlan::from_actions(rollback_actions),
-        })
+                let entity = core.create_organization(
+                    row.name.clone(),
+                    row.email.clone(),
+                    row.phone.clone(),
+                    row.website.clone(),
+                    row.address_line1.clone(),
+                    row.address_line2.clone(),
+                    row.city.clone(),
+                    row.region.clone(),
+                    row.country.clone(),
+                    row.postal_code.clone(),
+                    row.description.clone(),
+                )?;
+                let updates = custom_field_import_updates(&row.custom_fields, &custom_targets)?;
+                core.apply_custom_field_import_updates(&entity.id, &updates)?;
+                let custom_fields = core.custom_field_snapshot("organization", &entity.id)?;
+                core.record_import_row("organization", &entity.id, false)?;
+                Ok(ImportedRow::Created(
+                    import_rollback::ImportRollbackAction::created_organization(
+                        row_number,
+                        &entity,
+                        custom_fields,
+                    ),
+                ))
+            },
+        )
     }
 
     fn find_unique_organization_import_match(
@@ -3657,38 +3370,49 @@ impl CrmCore {
             return Ok(before);
         }
         let device_id = self.device_id.clone();
-        let tx = self.db.conn.unchecked_transaction()?;
-        let activity = if completed {
-            storage::activities::mark_complete(&tx, id)?
-        } else {
-            storage::activities::mark_incomplete(&tx, id)?
-        };
-        storage::sync::record_change(
-            &tx,
-            "activity",
-            id,
-            "completed",
-            Some(if before.completed { "1" } else { "0" }),
-            Some(if completed { "1" } else { "0" }),
-            &device_id,
-        )?;
-        record_audit_json(
-            &tx,
-            ACTOR_DESKTOP_APP,
-            if completed {
-                "mark_complete"
-            } else {
-                "mark_incomplete"
-            },
-            Some("activity"),
-            Some(id),
-            Some(&before),
-            Some(&activity),
-            &device_id,
-        )?;
+        let tx = self.db.conn.savepoint()?;
+        let activity = set_completion_in_transaction(&tx, &device_id, &before, completed)?;
         tx.commit()?;
         Ok(activity)
     }
+}
+
+fn set_completion_in_transaction(
+    conn: &Connection,
+    device_id: &str,
+    before: &Activity,
+    completed: bool,
+) -> CrmResult<Activity> {
+    let id = &before.id;
+    let activity = if completed {
+        storage::activities::mark_complete(conn, id)?
+    } else {
+        storage::activities::mark_incomplete(conn, id)?
+    };
+    storage::sync::record_change(
+        conn,
+        "activity",
+        id,
+        "completed",
+        Some(if before.completed { "1" } else { "0" }),
+        Some(if completed { "1" } else { "0" }),
+        device_id,
+    )?;
+    record_audit_json(
+        conn,
+        ACTOR_DESKTOP_APP,
+        if completed {
+            "mark_complete"
+        } else {
+            "mark_incomplete"
+        },
+        Some("activity"),
+        Some(id),
+        Some(before),
+        Some(&activity),
+        device_id,
+    )?;
+    Ok(activity)
 }
 
 fn write_json_export<T>(file_path: &str, rows: &[T]) -> CrmResult<()>
@@ -3761,6 +3485,38 @@ fn normalize_optional_string(value: Option<String>) -> Option<String> {
 
 fn normalize_optional_update_string(value: Option<Option<String>>) -> Option<Option<String>> {
     value.map(normalize_optional_string)
+}
+
+fn create_activity_with_context_in_transaction(
+    conn: &Connection,
+    device_id: &str,
+    input: &NewActivity,
+) -> CrmResult<Activity> {
+    let contact_id = trimmed_optional(&input.contact_id);
+    let deal_id = trimmed_optional(&input.deal_id);
+    let mut activity = create_activity_in_transaction(
+        conn,
+        device_id,
+        &input.activity_type,
+        &input.title,
+        input.description.as_deref(),
+        input.due_date.as_deref(),
+        contact_id.as_deref(),
+        deal_id.as_deref(),
+    )?;
+    if let Some(id) = &input.organization_id {
+        activity_relationships::add_activity_link_in_transaction(
+            conn,
+            &activity.id,
+            storage::activities::ActivityLinkEntityType::Organization,
+            id.trim(),
+            device_id,
+        )?;
+    }
+    if input.completed {
+        activity = set_completion_in_transaction(conn, device_id, &activity, true)?;
+    }
+    Ok(activity)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3847,14 +3603,17 @@ fn fill_blank_option(existing: &Option<String>, incoming: Option<&String>) -> Op
         .filter(|value| !value.is_empty())
 }
 
-fn fill_zero_value(existing: f64, incoming: Option<&String>) -> Option<f64> {
-    if existing != 0.0 {
-        return None;
-    }
-
-    incoming
-        .and_then(|value| value.trim().parse::<f64>().ok())
-        .filter(|value| *value != 0.0)
+fn parse_deal_import_value(value: Option<&str>) -> CrmResult<Option<f64>> {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let value = value.parse::<f64>().map_err(|_| {
+        CrmError::InvalidInput(format!(
+            "Deal value must be a finite number >= 0, got '{value}'"
+        ))
+    })?;
+    deal_engine::validate_deal_value(Some(value))?;
+    Ok(Some(value))
 }
 
 fn custom_field_targets(definitions: Vec<CustomFieldDefinition>) -> BTreeMap<String, String> {
@@ -3970,6 +3729,7 @@ fn import_preflight_report(
         total_rows: total_rows as u32,
         duplicate_warning_count: warnings.len() as u32,
         warnings,
+        validation_errors: Vec::new(),
     }
 }
 
@@ -4046,6 +3806,14 @@ fn validate_tag_definition_import_row(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string);
+    if color
+        .as_deref()
+        .is_some_and(|value| !notes_tags::valid_tag_color(value))
+    {
+        return Err(CrmError::InvalidInput(
+            "Tag color must be a six-digit hex color".into(),
+        ));
+    }
     Ok((name, color))
 }
 

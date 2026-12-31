@@ -2,22 +2,12 @@
  * Keyboard helpers for workspace shortcuts.
  */
 
-const TYPING_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT']);
-
 export function isTypingTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) {
-    return false;
-  }
-
-  if (target.isContentEditable) {
-    return true;
-  }
-
-  if (TYPING_TAGS.has(target.tagName)) {
-    return true;
-  }
-
-  return Boolean(target.closest('input, textarea, select, [contenteditable="true"]'));
+  if (!(target instanceof Element)) return false;
+  if (target instanceof HTMLElement && target.isContentEditable) return true;
+  return Boolean(target.closest(
+    'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="combobox"], [role="searchbox"]'
+  ));
 }
 
 export function isModKey(event: KeyboardEvent): boolean {
@@ -35,7 +25,29 @@ export const WORKSPACE_NAV_SHORTCUTS: ReadonlyArray<{ key: string; href: string 
 ];
 
 export function workspaceHrefForDigit(key: string): string | null {
-  return WORKSPACE_NAV_SHORTCUTS.find((item) => item.key === key)?.href ?? null;
+  const digit = /^[١-٧]$/.test(key) ? String(key.charCodeAt(0) - '٠'.charCodeAt(0)) : key;
+  return WORKSPACE_NAV_SHORTCUTS.find((item) => item.key === digit)?.href ?? null;
+}
+
+export type WorkspaceShortcut =
+  | { action: 'palette' | 'shortcuts' | 'search' }
+  | { action: 'navigate'; href: string };
+
+export function workspaceShortcut(event: KeyboardEvent): WorkspaceShortcut | null {
+  if (event.defaultPrevented || event.isComposing || event.altKey) return null;
+  if (isModKey(event)) {
+    const palette = event.ctrlKey !== event.metaKey && !event.shiftKey && event.key.toLowerCase() === 'k';
+    return palette ? { action: 'palette' } : null;
+  }
+  if (isTypingTarget(event.target)) return null;
+  if (event.key === '?' || event.key === '؟') return { action: 'shortcuts' };
+  if (event.key === '/') return { action: 'search' };
+  const href = workspaceHrefForDigit(event.key);
+  if (!href) return null;
+  if (event.target instanceof Element && event.target.ownerDocument.querySelector('[data-workspace-draft]')) {
+    return null;
+  }
+  return { action: 'navigate', href };
 }
 
 export function focusGlobalSearch(): boolean {

@@ -1,4 +1,3 @@
-import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-shell';
 import { validateUrl } from './validators';
 
@@ -21,33 +20,4 @@ export async function openExternalUrl(raw: string): Promise<void> {
   }
 
   await open(parsed.toString());
-}
-
-/**
- * Open a stored local file path in the OS handler.
- * This is for user-saved bookmarks only. It rejects URLs.
- */
-export async function openLocalPath(raw: string): Promise<void> {
-  const value = raw.trim();
-  if (!value) {
-    throw new Error('File path is required');
-  }
-
-  const lower = value.toLowerCase();
-  if (
-    lower.startsWith('http://')
-    || lower.startsWith('https://')
-    || lower.startsWith('javascript:')
-    || lower.startsWith('data:')
-    || lower.startsWith('file:')
-  ) {
-    throw new Error('File links must be a local path, not a URL');
-  }
-
-  if (value.includes('\0') || value.includes('\r') || value.includes('\n')) {
-    throw new Error('File path is invalid');
-  }
-
-  const validated = await invoke<string>('validate_open_path', { file_path: value });
-  await open(validated);
 }

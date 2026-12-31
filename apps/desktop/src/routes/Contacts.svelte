@@ -7,9 +7,10 @@
    * Click row to navigate to ContactDetail.
    */
 
+  import { onDestroy, onMount, tick, untrack } from 'svelte';
+  import RecordConfirmation from '$lib/components/RecordConfirmation.svelte';
   import { t } from '$lib/i18n';
-  import { listActivities, type Activity } from '$lib/api/activities';
-  import { listDeals, type Deal } from '$lib/api/deals';
+  import { listContactInsights, type ListContactInsight } from '$lib/api/contactInsights';
   import { contactStore } from '$lib/stores/contacts';
   import { uiStore } from '$lib/stores/ui';
   import type { Contact, ContactDuplicateCandidate, ContactLifecycle, ListContactsParams } from '$lib/api/contacts';
@@ -17,11 +18,6 @@
   import { formatFullName, formatDate } from '$lib/utils/formatters';
   import { settingsStore } from '$lib/stores/settings';
   import {
-    loadActivityLinkIndex,
-    type ActivityLinkIndex,
-  } from '$lib/utils/activityRelationships';
-  import {
-    buildContactListInsight,
     type ContactHealthState,
   } from '$lib/utils/contactWorkspace';
   import {
@@ -38,10 +34,13 @@
     type SavedView,
   } from '$lib/api/savedViews';
   import DataTable from '$lib/components/DataTable.svelte';
+  import EmptyState from '$lib/components/EmptyState.svelte';
   import ImportExport from '$lib/components/ImportExport.svelte';
 
   let { mode = 'contacts' }: { mode?: 'contacts' | 'leads' } = $props();
   const isLeadsMode = $derived(mode === 'leads');
+  // Text searches are ranked by relevance in the database.
+  const rankedSearch = $derived(!!contactStore.filters.search?.trim());
 
   // ── State ───────────────────────────────────────────────────────────────────
 
@@ -50,31 +49,33 @@
   let lifecycleFilter = $state<'' | ContactLifecycle>('');
   let ownerFilter = $state('');
   let showImportExport = $state(false);
-  let selectedContact = $state<Contact | null>(null);
-  let searchTimer: ReturnType<typeof setTimeout> | undefined;
-  let ownerFilterTimer: ReturnType<typeof setTimeout> | undefined;
-  let customFieldFilterTimer: ReturnType<typeof setTimeout> | undefined;
+  let filterTimer: ReturnType<typeof setTimeout> | undefined;
+  let filterPending = $state(false);
   let customFieldDefinitions = $state<CustomFieldDefinition[]>([]);
   let selectedCustomFieldDefId = $state('');
   let customFieldQuery = $state('');
   let customFieldsLoading = $state(true);
   let selectedDuplicateKey = $state('');
+  let duplicateSelect = $state<HTMLSelectElement>();
   let mergeDirection = $state<'suggested' | 'swapped'>('suggested');
   let savedViews = $state<SavedView[]>([]);
   let selectedViewId = $state('');
   let viewName = $state('');
-  let viewsLoading = $state(false);
+  let viewsLoading = $state(true);
   let viewsSaving = $state(false);
   let viewsError = $state<string | null>(null);
-  let insightDeals = $state<Deal[]>([]);
-  let insightActivities = $state<Activity[]>([]);
-  let insightLinkIndex = $state<ActivityLinkIndex>({});
-  let insightsLoading = $state(true);
-  let contactsBootstrapped = false;
+  let insightPage = $state.raw<{ contacts: Contact[]; insights: Record<string, ListContactInsight> | null }>();
+  let filterOptionsStarted = false;
+  let duplicateCheckStarted = $state(false);
+  const initialListRevision = contactStore.listRevision;
+  const hasLoadedPage = $derived(contactStore.listRevision !== initialListRevision);
+  const visibleInsights = $derived(insightPage?.contacts === contactStore.contacts ? insightPage : undefined);
+  const insightsLoading = $derived(hasLoadedPage && contactStore.contacts.length > 0 && !visibleInsights);
+  let initialLoadFailed = $state(false);
 
   const currentViewFilters = $derived(collectCurrentFilters());
   const selectedView = $derived(savedViews.find((view) => view.id === selectedViewId) ?? null);
-  const canSaveView = $derived(viewName.trim().length > 0 && !viewsSaving);
+  const canSaveView = $derived(viewName.trim().length > 0 && !viewsLoading && !viewsSaving);
 
   const selectedDuplicateCandidate = $derived(
     contactStore.duplicateCandidates.find((candidate) => duplicateCandidateKey(candidate) === selectedDuplicateKey)
@@ -98,8 +99,9 @@
           }
       : null,
   );
+  let duplicateConfirming = $state(false);
   const duplicateControlsDisabled = $derived(
-    contactStore.duplicateCandidatesLoading || contactStore.isMergingDuplicates,
+    duplicateConfirming || contactStore.duplicateCandidatesLoading || contactStore.isMergingDuplicates,
   );
 
   $effect(() => {
@@ -113,20 +115,6 @@
       selectedDuplicateKey = duplicateCandidateKey(candidates[0]);
       mergeDirection = 'suggested';
     }
-  });
-
-  const insightsById = $derived.by(() => {
-    const insights: Record<string, ReturnType<typeof buildContactListInsight>> = {};
-    for (const contact of contactStore.contacts) {
-      insights[contact.id] = buildContactListInsight({
-        contactId: contact.id,
-        deals: insightDeals,
-        activities: insightActivities,
-        linkIndex: insightLinkIndex,
-        isLoading: insightsLoading,
-      });
-    }
-    return insights;
   });
 
   function healthLabel(state: ContactHealthState | undefined): string {
@@ -167,11 +155,13 @@
     },
     {
       key: 'email',
+      direction: 'ltr' as const,
       label: t('contacts.email'),
       render: (c) => (c as Contact).email ?? '—',
     },
     {
       key: 'phone',
+      direction: 'ltr' as const,
       label: t('contacts.phone'),
       render: (c) => (c as Contact).phone ?? '—',
     },
@@ -208,47 +198,44 @@
 
   // ── Lifecycle ────────────────────────────────────────────────────────────────
 
-  $effect(() => {
-    if (contactsBootstrapped) {
-      return;
-    }
-
-    contactsBootstrapped = true;
-    if (mode === 'leads') {
-      lifecycleFilter = 'lead';
-    }
-    void (async () => {
-      await contactStore.setFilters(contactListFilters());
-      await Promise.all([
-        mode === 'leads'
-          ? Promise.resolve()
-          : contactStore.loadDuplicateCandidates().catch(() => undefined),
-        loadCustomFieldDefinitions(),
-        loadSavedViews(),
-        loadListInsights(),
-      ]);
-    })();
+  onMount(() => {
+    contactStore.beginList();
+    if (isLeadsMode) lifecycleFilter = 'lead';
+    void applyFilters();
   });
 
-  async function loadListInsights(): Promise<void> {
-    insightsLoading = true;
-    try {
-      const [deals, activities] = await Promise.all([
-        listDeals({ sortBy: 'createdAt', sortDir: 'asc' }),
-        listActivities({ sortBy: 'dueDate', sortDir: 'asc', pageSize: 200 }),
-      ]);
-      insightLinkIndex = await loadActivityLinkIndex(activities.map((activity) => activity.id));
-      insightDeals = deals;
-      insightActivities = activities;
-    } catch (error) {
+  $effect.pre(() => {
+    if (!hasLoadedPage || filterPending || contactStore.isLoading) return;
+    const contacts = contactStore.contacts;
+    // A successful refresh creates a new page even when all of its IDs match.
+    if (contacts.length === 0 || untrack(() => visibleInsights)) return;
+    let active = true;
+    const isCurrent = () => active && !filterPending && !contactStore.isLoading
+      && contactStore.contacts === contacts;
+    void listContactInsights(contacts.map((contact) => contact.id), isCurrent).then((insights) => {
+      if (isCurrent()) insightPage = { contacts, insights };
+    }, (error) => {
+      if (!isCurrent()) return;
+      insightPage = { contacts, insights: null };
       console.error('[Contacts] Failed to load contact health:', error);
-      insightDeals = [];
-      insightActivities = [];
-      insightLinkIndex = {};
-    } finally {
-      insightsLoading = false;
+    });
+    return () => { active = false; };
+  });
+
+  $effect(() => {
+    if (filterPending || contactStore.isLoading || (!hasLoadedPage && !initialLoadFailed)) return;
+    if (!filterOptionsStarted) {
+      filterOptionsStarted = true;
+      void loadCustomFieldDefinitions().catch((error) => {
+        console.error('[Contacts] Failed to load custom field definitions:', error);
+      });
+      void loadSavedViews();
     }
-  }
+    // Let visible-page reads finish before checking for duplicates across the workspace.
+    if (isLeadsMode || duplicateCheckStarted || insightsLoading) return;
+    duplicateCheckStarted = true;
+    void contactStore.loadDuplicateCandidates().catch(() => undefined);
+  });
 
   function toSavedType(type: '' | 'person' | 'org'): ContactSavedViewFilters['type'] {
     if (type === 'person') return 'person';
@@ -264,7 +251,7 @@
 
   function contactListFilters(overrides: Partial<ListContactsParams> = {}): ListContactsParams {
     return {
-      search: searchQuery,
+      search: searchQuery.trim() || undefined,
       type: typeFilter || undefined,
       lifecycle: isLeadsMode ? 'lead' : lifecycleFilter || undefined,
       owner: ownerFilter.trim() || undefined,
@@ -309,7 +296,7 @@
     selectedCustomFieldDefId = view.filters.customFieldDefId ?? '';
     customFieldQuery = view.filters.customFieldQuery ?? '';
     ownerFilter = view.filters.owner ?? '';
-    await contactStore.setFilters(contactListFilters());
+    await applyFilters();
   }
 
   function syncSelectedView(): void {
@@ -340,18 +327,20 @@
   }
 
   async function handleDeleteView(): Promise<void> {
-    if (!selectedView) {
+    if (!selectedView || viewsSaving) {
       return;
     }
-    if (!window.confirm(t('savedViews.confirmDelete', { name: selectedView.name }))) {
-      return;
-    }
+    const viewId = selectedView.id;
+    const viewName = selectedView.name;
     viewsSaving = true;
     viewsError = null;
     try {
-      await deleteSavedView(selectedView.id);
-      savedViews = savedViews.filter((view) => view.id !== selectedView.id);
-      selectedViewId = '';
+      if (!await recordConfirmation.ask(t('savedViews.confirmDelete', { name: viewName })) || selectedViewId !== viewId) {
+        return;
+      }
+      await deleteSavedView(viewId);
+      savedViews = savedViews.filter((item) => item.id !== viewId);
+      if (selectedViewId === viewId) selectedViewId = '';
     } catch (error) {
       viewsError = error instanceof Error ? error.message : t('savedViews.deleteFailed');
     } finally {
@@ -373,51 +362,81 @@
 
   // ── Handlers ───────────────────────────────────────────────────────────────
 
+  onDestroy(() => {
+    clearTimeout(filterTimer);
+    contactStore.invalidatePendingList();
+  });
+
+  // One list request always includes all three text fields. Coalesce typing
+  // across fields and send clears and bulk replacements without a delay.
+  function queueTextFilters(event: Event, previous: string, value: string) {
+    if (previous.trim() === value.trim()) return;
+    if (!value.trim() || (event as InputEvent).inputType === 'insertFromPaste' || Math.abs(value.length - previous.length) > 1) {
+      void applyFilters();
+    } else {
+      clearTimeout(filterTimer);
+      filterPending = true;
+      contactStore.invalidatePendingList();
+      filterTimer = setTimeout(applyFilters, 50);
+    }
+  }
+
+  async function applyFilters(order?: Pick<ListContactsParams, 'sortBy' | 'sortDir'>) {
+    clearTimeout(filterTimer);
+    filterPending = false;
+    try {
+      const defaults = hasLoadedPage ? {} : { sortBy: 'name', sortDir: 'asc' } as const;
+      await contactStore.setFilters(contactListFilters(order ?? defaults));
+    } catch {
+      // The store is shared with Leads. Its previous page may belong to another mode.
+      if (!hasLoadedPage) {
+        initialLoadFailed = true;
+        return;
+      }
+      // Only a current request can reject. A superseded one is ignored by the store.
+      const applied = contactStore.filters;
+      searchQuery = applied.search ?? '';
+      ownerFilter = applied.owner ?? '';
+      typeFilter = applied.type ?? '';
+      lifecycleFilter = isLeadsMode ? 'lead' : applied.lifecycle ?? '';
+      selectedCustomFieldDefId = applied.customFieldDefId ?? '';
+      customFieldQuery = applied.customFieldQuery ?? '';
+    }
+    syncSelectedView();
+  }
+
   function handleSearchInput(e: Event) {
+    const previous = searchQuery;
     searchQuery = (e.target as HTMLInputElement).value;
-    clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => {
-      contactStore.setFilters(contactListFilters());
-      syncSelectedView();
-    }, 300);
+    queueTextFilters(e, previous, searchQuery);
   }
 
   async function handleTypeFilter(type: '' | 'person' | 'org') {
     typeFilter = type;
-    await contactStore.setFilters(contactListFilters());
-    syncSelectedView();
+    await applyFilters();
   }
 
   async function handleLifecycleFilter(lifecycle: '' | ContactLifecycle) {
     lifecycleFilter = lifecycle;
-    await contactStore.setFilters(contactListFilters());
-    syncSelectedView();
+    await applyFilters();
   }
 
   function handleOwnerFilterInput(e: Event) {
+    const previous = ownerFilter;
     ownerFilter = (e.target as HTMLInputElement).value;
-    clearTimeout(ownerFilterTimer);
-    ownerFilterTimer = setTimeout(() => {
-      contactStore.setFilters(contactListFilters());
-      syncSelectedView();
-    }, 300);
+    queueTextFilters(e, previous, ownerFilter);
+  }
+
+  function handleSort(key: string, dir: 'asc' | 'desc') {
+    if (key !== 'name' && key !== 'organization' && key !== 'type' && key !== 'lifecycle') return;
+    void applyFilters({ sortBy: key, sortDir: dir });
   }
 
   function handleRowClick(row: unknown) {
     const contact = row as Contact;
     contactStore.selectContact(contact);
-    selectedContact = contact;
     // Navigate to detail view (hash routing)
     navigateHash(`/contacts/${contact.id}`);
-  }
-
-  async function handleSort(key: string, dir: 'asc' | 'desc') {
-    await contactStore.setFilters({
-      sortBy: key as 'name' | 'createdAt' | 'updatedAt',
-      sortDir: dir,
-      customFieldDefId: selectedCustomFieldDefId || undefined,
-      customFieldQuery: customFieldQuery.trim() || undefined,
-    });
   }
 
   async function loadCustomFieldDefinitions() {
@@ -429,28 +448,21 @@
     }
   }
 
-  async function applyCustomFieldFilter() {
-    await contactStore.setFilters(contactListFilters());
-    syncSelectedView();
-  }
-
   function handleCustomFieldDefinitionChange(event: Event) {
     selectedCustomFieldDefId = (event.target as HTMLSelectElement).value;
-    void applyCustomFieldFilter();
+    void applyFilters();
   }
 
   function handleCustomFieldQueryInput(event: Event) {
+    const previous = customFieldQuery;
     customFieldQuery = (event.target as HTMLInputElement).value;
-    clearTimeout(customFieldFilterTimer);
-    customFieldFilterTimer = setTimeout(() => {
-      void applyCustomFieldFilter();
-    }, 250);
+    queueTextFilters(event, previous, customFieldQuery);
   }
 
   async function clearCustomFieldFilter() {
     selectedCustomFieldDefId = '';
     customFieldQuery = '';
-    await applyCustomFieldFilter();
+    await applyFilters();
   }
 
   function duplicateCandidateKey(candidate: ContactDuplicateCandidate): string {
@@ -478,29 +490,44 @@
   }
 
   async function refreshDuplicateCandidates() {
-    await contactStore.loadDuplicateCandidates();
+    await contactStore.loadDuplicateCandidates().catch(() => undefined);
+  }
+
+  async function changeDuplicatePage(direction: -1 | 1) {
+    if (duplicateControlsDisabled) return;
+    const offset = contactStore.duplicateOffset + direction * contactStore.duplicatePageSize;
+    if (offset < 0 || offset >= contactStore.duplicateTotal) return;
+    await contactStore.loadDuplicateCandidates(offset).catch(() => undefined);
+    await tick();
+    if (duplicateSelect?.isConnected) duplicateSelect.focus();
   }
 
   async function handleMergeDuplicateCandidate() {
-    if (!duplicateMergePreview) {
+    if (!duplicateMergePreview || duplicateControlsDisabled) {
       return;
     }
-
-    const confirmed = window.confirm(t('contacts.duplicatesConfirmMerge', {
-      source: duplicateMergePreview.sourceLabel,
-      target: duplicateMergePreview.targetLabel,
-    }));
-    if (!confirmed) {
-      return;
+    const preview = { ...duplicateMergePreview };
+    duplicateConfirming = true;
+    try {
+      const confirmed = await recordConfirmation.ask(t('contacts.duplicatesConfirmMerge', {
+        source: preview.sourceLabel,
+        target: preview.targetLabel,
+      }));
+      if (!confirmed || duplicateMergePreview?.sourceId !== preview.sourceId
+        || duplicateMergePreview?.targetId !== preview.targetId) {
+        return;
+      }
+      await contactStore.mergeDuplicateContacts(preview.sourceId, preview.targetId);
+      mergeDirection = 'suggested';
+    } finally {
+      duplicateConfirming = false;
     }
-
-    await contactStore.mergeDuplicateContacts(
-      duplicateMergePreview.sourceId,
-      duplicateMergePreview.targetId,
-    );
-    mergeDirection = 'suggested';
   }
+
+  let recordConfirmation: ReturnType<typeof RecordConfirmation>;
 </script>
+
+<RecordConfirmation bind:this={recordConfirmation} />
 
 <div class="page-content contacts-page">
   <!-- Header -->
@@ -634,6 +661,7 @@
           <button
             class="filter-chip"
             class:active={typeFilter === option.value}
+            aria-pressed={typeFilter === option.value}
             onclick={() => handleTypeFilter(option.value as '' | 'person' | 'org')}
             type="button"
           >
@@ -651,6 +679,7 @@
           <button
             class="filter-chip"
             class:active={lifecycleFilter === option.value}
+            aria-pressed={lifecycleFilter === option.value}
             onclick={() => handleLifecycleFilter(option.value as '' | ContactLifecycle)}
             type="button"
           >
@@ -705,7 +734,7 @@
     </div>
   </div>
 
-  {#if !isLeadsMode && (contactStore.duplicateCandidatesLoading || contactStore.duplicateCandidatesError || contactStore.duplicateCandidates.length > 0)}
+  {#if !isLeadsMode && duplicateCheckStarted && (contactStore.duplicateCandidatesLoading || contactStore.duplicateCandidatesError || contactStore.duplicateCandidates.length > 0)}
     <section class="duplicate-warning" aria-live="polite">
       {#if contactStore.duplicateCandidatesLoading}
         <div class="duplicate-status">
@@ -728,11 +757,11 @@
       {:else if selectedDuplicateCandidate && duplicateMergePreview}
         <div class="duplicate-summary">
           <div>
-            <h2>{t('contacts.duplicatesFound', { count: contactStore.duplicateCandidates.length })}</h2>
+            <h2>{t('contacts.duplicatesFound', { count: contactStore.duplicateTotal })}</h2>
             <p>{selectedDuplicateCandidate.reason}</p>
           </div>
           <span class="duplicate-match">
-            {selectedDuplicateCandidate.matchType === 'email' ? t('contacts.email') : t('contacts.phone')}: {selectedDuplicateCandidate.matchedValue}
+            {selectedDuplicateCandidate.matchType === 'email' ? t('contacts.email') : t('contacts.phone')}: <bdi dir="ltr">{selectedDuplicateCandidate.matchedValue}</bdi>
           </span>
         </div>
 
@@ -741,6 +770,7 @@
             {t('contacts.duplicatesReviewLabel')}
           </label>
           <select
+            bind:this={duplicateSelect}
             id="duplicate-candidate-select"
             class="input duplicate-select"
             value={selectedDuplicateKey}
@@ -754,6 +784,24 @@
             {/each}
           </select>
         </div>
+
+        {#if contactStore.duplicateTotal > contactStore.duplicatePageSize}
+          <div class="duplicate-pages" role="group" aria-label={t('contacts.duplicatesReviewLabel')}>
+            <button type="button" class="btn btn-ghost btn-sm"
+              disabled={duplicateControlsDisabled || contactStore.duplicateOffset === 0}
+              onclick={() => changeDuplicatePage(-1)}>
+              {t('common.previous')}
+            </button>
+            <span dir="ltr">
+              {contactStore.duplicateOffset + 1}–{contactStore.duplicateOffset + contactStore.duplicateCandidates.length} / {contactStore.duplicateTotal}
+            </span>
+            <button type="button" class="btn btn-ghost btn-sm"
+              disabled={duplicateControlsDisabled || contactStore.duplicateOffset + contactStore.duplicatePageSize >= contactStore.duplicateTotal}
+              onclick={() => changeDuplicatePage(1)}>
+              {t('common.next')}
+            </button>
+          </div>
+        {/if}
 
         <div class="duplicate-merge-preview">
           <div>
@@ -794,16 +842,20 @@
   <div class="contacts-table card">
     {#snippet healthCell(row: unknown)}
       {@const contact = row as Contact}
-      {@const insight = insightsById[contact.id]}
+      {@const insight = visibleInsights?.insights?.[contact.id]}
       <span class="health-badge health-{insight?.health.tone ?? 'neutral'}">
-        {healthLabel(insight?.health.state)}
+        {visibleInsights?.insights === null ? t('deals.guidance.unavailable') : healthLabel(insight?.health.state)}
       </span>
     {/snippet}
 
     {#snippet nextFollowUpCell(row: unknown)}
       {@const contact = row as Contact}
-      {@const insight = insightsById[contact.id]}
-      {#if insight?.nextActivity}
+      {@const insight = visibleInsights?.insights?.[contact.id]}
+      {#if visibleInsights?.insights === null}
+        {t('deals.guidance.unavailable')}
+      {:else if insightsLoading}
+        {t('common.loading')}
+      {:else if insight?.nextActivity}
         <div class="next-follow-up">
           <span>{insight.nextActivity.subject}</span>
           <small>
@@ -817,30 +869,44 @@
       {/if}
     {/snippet}
 
-    <DataTable
-      columns={columns.map((column) => {
-        if (column.key === 'health') {
-          return { ...column, cell: healthCell };
-        }
-        if (column.key === 'nextFollowUp') {
-          return { ...column, cell: nextFollowUpCell };
-        }
-        return column;
-      }) as Column[]}
-      rows={contactStore.contacts}
-      loading={contactStore.isLoading}
-      total={contactStore.total}
-      page={contactStore.page}
-      pageSize={contactStore.pageSize}
-      emptyTitle={isLeadsMode ? t('leads.noLeads') : t('contacts.noContacts')}
-      emptyDescription={isLeadsMode ? t('leads.noLeadsDesc') : t('contacts.noContactsDesc')}
-      emptyIcon="contacts"
-      emptyActionLabel={isLeadsMode ? t('contacts.addLead') : t('contacts.addContact')}
-      onemptyaction={() => uiStore.openModal('addContact', isLeadsMode ? { lifecycle: 'lead' } : undefined)}
-      onrowclick={handleRowClick}
-      onnextpage={() => contactStore.nextPage()}
-      onprevpage={() => contactStore.prevPage()}
-    />
+    {#if !hasLoadedPage && initialLoadFailed && !filterPending && !contactStore.isLoading}
+      <EmptyState
+        icon="contacts"
+        title={t('errors.loadNamed', { name: t('entities.contact') })}
+        actionLabel={t('common.retry')}
+        onaction={() => void applyFilters()}
+      />
+    {:else}
+      <DataTable
+        label={isLeadsMode ? t('leads.title') : t('contacts.title')}
+        columns={columns.map((column) => {
+          if (column.key === 'health') {
+            return { ...column, cell: healthCell };
+          }
+          if (column.key === 'nextFollowUp') {
+            return { ...column, cell: nextFollowUpCell };
+          }
+          return column;
+        }) as Column[]}
+        rows={hasLoadedPage ? contactStore.contacts : []}
+        sortKey={rankedSearch ? undefined : contactStore.filters.sortBy}
+        sortDir={contactStore.filters.sortDir}
+        onsort={rankedSearch ? undefined : handleSort}
+        loading={!hasLoadedPage || filterPending || contactStore.isLoading}
+        keepRowsOnLoad={hasLoadedPage}
+        total={hasLoadedPage ? contactStore.total : 0}
+        page={contactStore.page}
+        pageSize={contactStore.pageSize}
+        emptyTitle={isLeadsMode ? t('leads.noLeads') : t('contacts.noContacts')}
+        emptyDescription={isLeadsMode ? t('leads.noLeadsDesc') : t('contacts.noContactsDesc')}
+        emptyIcon="contacts"
+        emptyActionLabel={isLeadsMode ? t('contacts.addLead') : t('contacts.addContact')}
+        onemptyaction={() => uiStore.openModal('addContact', isLeadsMode ? { lifecycle: 'lead' } : undefined)}
+        onrowclick={handleRowClick}
+        onnextpage={() => void contactStore.nextPage().catch(() => undefined)}
+        onprevpage={() => void contactStore.prevPage().catch(() => undefined)}
+      />
+    {/if}
   </div>
 </div>
 
@@ -851,7 +917,7 @@
   .contacts-page {
     display: flex;
     flex-direction: column;
-    gap: var(--space-6);
+    gap: var(--space-4);
     height: 100%;
   }
 
@@ -863,6 +929,7 @@
 
   .toolbar {
     display: flex;
+    flex-wrap: wrap;
     gap: var(--space-3);
     align-items: center;
   }
@@ -916,24 +983,6 @@
   .health-neutral {
     color: var(--text-secondary);
     background-color: var(--surface-raised);
-  }
-
-  .health-success {
-    color: #2d8659;
-    border-color: #bfe4cc;
-    background-color: #e8f5ec;
-  }
-
-  .health-warning {
-    color: #a84b2f;
-    border-color: #f4d1a1;
-    background-color: #fef3e2;
-  }
-
-  .health-danger {
-    color: #c0392b;
-    border-color: #f0b8b2;
-    background-color: #fff0f0;
   }
 
   .next-follow-up {
@@ -990,6 +1039,10 @@
     align-items: center;
     gap: var(--space-2);
     flex-wrap: wrap;
+  }
+
+  .custom-field-filter > .input {
+    flex: 1 1 12rem;
   }
 
   .custom-field-select {
@@ -1085,6 +1138,16 @@
     height: 34px;
   }
 
+  .duplicate-pages {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--space-2);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+
   .duplicate-merge-preview {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
@@ -1131,8 +1194,10 @@
   }
 
   .contacts-table {
+    /* Repainting a blurred card shadow can stall WebKit between search keystrokes. */
+    box-shadow: none;
     flex: 1;
-    min-height: 0;
+    min-height: 12rem;
     overflow: hidden;
     display: flex;
     flex-direction: column;

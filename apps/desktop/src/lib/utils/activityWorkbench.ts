@@ -1,4 +1,7 @@
 import type { Activity, ActivityStatus } from '$lib/api/activities';
+import { activityDueTimestamp, localDayKey, parseActivityDue } from './activityDue';
+
+export { localDayKey } from './activityDue';
 
 export type ActivityDueBucket =
   | 'overdue'
@@ -37,38 +40,6 @@ export const ACTIVITY_DUE_BUCKETS: ActivityDueBucket[] = [
   'completed',
 ];
 
-const MS_PER_DAY = 24 * 60 * 60 * 1000;
-
-export function localDayKey(date: Date): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-}
-
-function localDayStart(date: Date): number {
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
-}
-
-export function parseLocalDueDay(value: string | null | undefined): number | null {
-  if (!value) {
-    return null;
-  }
-
-  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim());
-  if (dateOnly) {
-    const [, year, month, day] = dateOnly;
-    return new Date(Number(year), Number(month) - 1, Number(day)).getTime();
-  }
-
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) {
-    return null;
-  }
-
-  return localDayStart(parsed);
-}
-
 function activityUpdatedTime(activity: Pick<Activity, 'updatedAt' | 'createdAt'>): number {
   const updated = Date.parse(activity.updatedAt);
   if (Number.isFinite(updated)) {
@@ -77,10 +48,6 @@ function activityUpdatedTime(activity: Pick<Activity, 'updatedAt' | 'createdAt'>
 
   const created = Date.parse(activity.createdAt);
   return Number.isFinite(created) ? created : 0;
-}
-
-function bucketRank(bucket: ActivityDueBucket): number {
-  return ACTIVITY_DUE_BUCKETS.indexOf(bucket);
 }
 
 export function addLocalDays(now: Date, days: number): string {
@@ -96,23 +63,21 @@ export function bucketActivityByDueDate(
     return 'completed';
   }
 
-  const dueDay = parseLocalDueDay(activity.dueDate);
-  if (dueDay === null) {
+  const due = parseActivityDue(activity.dueDate);
+  if (!due) {
     return 'unscheduled';
   }
 
-  const today = localDayStart(now);
-  const diffDays = Math.floor((dueDay - today) / MS_PER_DAY);
-
-  if (diffDays < 0 || activity.status === 'overdue') {
+  const today = localDayKey(now);
+  if (due.kind === 'datetime' ? due.at < now.getTime() : due.dateKey < today) {
     return 'overdue';
   }
 
-  if (diffDays === 0) {
+  if (due.dateKey === today) {
     return 'today';
   }
 
-  if (diffDays <= 7) {
+  if (due.dateKey < addLocalDays(now, 8)) {
     return 'thisWeek';
   }
 
@@ -121,22 +86,9 @@ export function bucketActivityByDueDate(
 
 export function sortActivitiesForWorkbench(activities: Activity[]): Activity[] {
   return [...activities].sort((left, right) => {
-    const leftDue = parseLocalDueDay(left.dueDate);
-    const rightDue = parseLocalDueDay(right.dueDate);
-
-    if (leftDue !== null && rightDue !== null) {
-      const byDue = leftDue - rightDue;
-      if (byDue !== 0) return byDue;
-    }
-
-    if (leftDue !== null) {
-      return -1;
-    }
-
-    if (rightDue !== null) {
-      return 1;
-    }
-
+    const leftDue = activityDueTimestamp(left.dueDate) ?? Infinity;
+    const rightDue = activityDueTimestamp(right.dueDate) ?? Infinity;
+    if (leftDue !== rightDue) return leftDue - rightDue;
     return activityUpdatedTime(right) - activityUpdatedTime(left);
   });
 }
@@ -160,7 +112,9 @@ export function buildActivityWorkbench(
 
   const buckets = ACTIVITY_DUE_BUCKETS.map((bucket) => ({
     bucket,
-    activities: sortActivitiesForWorkbench(grouped[bucket]),
+    activities: bucket === 'completed'
+      ? grouped.completed.sort((left, right) => activityUpdatedTime(right) - activityUpdatedTime(left))
+      : sortActivitiesForWorkbench(grouped[bucket]),
   }));
 
   return {

@@ -29,6 +29,9 @@ Use this lightweight checklist for every sprint, PR, and release review.
 ## Workflow Guardrails
 
 - [ ] Work was done on a dedicated sprint branch.
+- [ ] Before pushing, inspect every outgoing commit, including its author, committer and trailers. Use a public no-reply address and the intended public display name.
+- [ ] Before opening or merging the PR, inspect the title, description, file names, diff, screenshots, logs and attachment metadata for personal names, email addresses, local paths and secrets.
+- [ ] Use fictional examples and reserved test domains. Keep private notes and raw test evidence out of the PR.
 - [ ] Validation commands and known blockers are documented in sprint notes.
 - [ ] `npm run check:release-guardrails` passed or a scoped exception was documented.
 - [ ] PR includes this checklist with explicit confirmations or exceptions.

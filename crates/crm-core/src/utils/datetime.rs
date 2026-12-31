@@ -11,7 +11,9 @@
 //! Using string timestamps (rather than Unix integers) makes the SQLite
 //! records human-readable and simplifies cross-platform sync comparison.
 
-use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, Utc};
+use std::borrow::Cow;
+
+use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, SecondsFormat, TimeDelta, TimeZone, Utc};
 
 use crate::utils::errors::{CrmError, CrmResult};
 
@@ -56,6 +58,25 @@ pub fn local_days_from_now_ymd(days: i64) -> String {
     (local_today() + chrono::Duration::days(days))
         .format("%Y-%m-%d")
         .to_string()
+}
+
+pub(crate) fn local_day_boundary(
+    timezone: &impl TimeZone,
+    date: NaiveDate,
+) -> CrmResult<DateTime<Utc>> {
+    let midnight = date.and_hms_opt(0, 0, 0).expect("valid midnight time");
+    // At a clock change, use the first occurrence of midnight or the first valid
+    // time after the gap. A whole local date can be skipped during an offset change.
+    (0..=24 * 60)
+        .find_map(|minutes| {
+            timezone
+                .from_local_datetime(&(midnight + TimeDelta::minutes(minutes)))
+                .earliest()
+        })
+        .map(|instant| instant.with_timezone(&Utc))
+        .ok_or_else(|| {
+            CrmError::Database(format!("Could not resolve local day boundary for {date}"))
+        })
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -134,16 +155,16 @@ pub fn parse_date_only(s: &str) -> CrmResult<NaiveDate> {
 /// Parses an activity due value that may be date-only or a datetime.
 ///
 /// Accepts:
-/// - `YYYY-MM-DD` (treated as the start of that UTC day for parsing only)
+/// - `YYYY-MM-DD` (treated as the start of that local day for instant sorting)
 /// - RFC 3339 / ISO 8601 timestamps
-/// - naive `YYYY-MM-DDTHH:MM` or `YYYY-MM-DDTHH:MM:SS`
+/// - naive `YYYY-MM-DDTHH:MM` or `YYYY-MM-DDTHH:MM:SS` in the local time zone
 pub fn parse_due_datetime(s: &str) -> CrmResult<DateTime<Utc>> {
     let trimmed = s.trim();
     if trimmed.len() == 10 {
         let date = parse_date_only(trimmed)?;
         return date
             .and_hms_opt(0, 0, 0)
-            .map(|naive| naive.and_utc())
+            .and_then(resolve_local_due)
             .ok_or_else(|| CrmError::InvalidInput(format!("Invalid date '{}'", trimmed)));
     }
 
@@ -151,18 +172,56 @@ pub fn parse_due_datetime(s: &str) -> CrmResult<DateTime<Utc>> {
         return Ok(dt);
     }
 
-    if let Ok(naive) = NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M:%S") {
-        return Ok(naive.and_utc());
+    let timestamp = match trimmed.as_bytes().get(10) {
+        Some(b' ' | b't') => Cow::Owned(format!("{}T{}", &trimmed[..10], &trimmed[11..])),
+        _ => Cow::Borrowed(trimmed),
+    };
+    // Older imports may omit seconds even when an explicit UTC offset is present.
+    if matches!(
+        timestamp.as_bytes().get(16),
+        Some(b'Z' | b'z' | b'+' | b'-')
+    ) {
+        let with_seconds = format!("{}:00{}", &timestamp[..16], &timestamp[16..]);
+        if let Ok(dt) = parse_iso8601(&with_seconds) {
+            return Ok(dt);
+        }
     }
-
-    if let Ok(naive) = NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M") {
-        return Ok(naive.and_utc());
+    let naive = NaiveDateTime::parse_from_str(&timestamp, "%Y-%m-%dT%H:%M:%S%.f")
+        .or_else(|_| NaiveDateTime::parse_from_str(&timestamp, "%Y-%m-%dT%H:%M"));
+    if let Some(instant) = naive.ok().and_then(resolve_local_due) {
+        return Ok(instant);
     }
 
     Err(CrmError::InvalidInput(format!(
         "Invalid due datetime '{}'",
         trimmed
     )))
+}
+
+fn resolve_local_due(naive: NaiveDateTime) -> Option<DateTime<Utc>> {
+    if let Some(local) = Local.from_local_datetime(&naive).earliest() {
+        return Some(local.with_timezone(&Utc));
+    }
+    // Match Date's compatible disambiguation: use the earlier instant in an
+    // overlap, and advance a wall time in a gap by the size of the offset change.
+    let before_gap = naive.checked_sub_signed(TimeDelta::days(1))?;
+    let previous_offset = *Local.from_local_datetime(&before_gap).latest()?.offset();
+    previous_offset
+        .from_local_datetime(&naive)
+        .single()
+        .map(|instant| instant.with_timezone(&Utc))
+}
+
+/// Keeps date-only dues as calendar days and stores timed dues as UTC RFC 3339.
+pub(crate) fn normalize_activity_due(value: &str) -> CrmResult<Option<String>> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    if value.len() == 10 {
+        return parse_date_only(value).map(|date| Some(date.to_string()));
+    }
+    parse_due_datetime(value).map(|date| Some(date.to_rfc3339_opts(SecondsFormat::AutoSi, true)))
 }
 
 /// Generates a human-readable relative time string from an ISO 8601 timestamp.
@@ -284,6 +343,14 @@ mod tests {
         assert!(parse_iso8601("2026-07-08T15:00:00Z").is_ok());
         assert!(parse_due_datetime("2026-07-08T15:00:00Z").is_ok());
         assert!(parse_due_datetime("2026-07-08T15:00").is_ok());
+        assert_eq!(
+            parse_due_datetime("2026-07-08 15:00").unwrap(),
+            parse_due_datetime("2026-07-08T15:00").unwrap()
+        );
+        assert_eq!(
+            parse_due_datetime("2026-07-08T15:00+01:00").unwrap(),
+            parse_due_datetime("2026-07-08T14:00:00Z").unwrap()
+        );
         assert!(parse_due_datetime("not-a-date").is_err());
     }
 

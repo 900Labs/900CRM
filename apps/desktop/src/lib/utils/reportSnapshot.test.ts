@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import type { ActivityFunnelReport, PipelineConversionReport } from '$lib/api/reports';
 import type { StaleDealReport } from '$lib/utils/staleDealReport';
 import {
-  REPORT_SNAPSHOT_HONESTY_NOTE,
   buildReportSnapshotRows,
   defaultReportSnapshotFilename,
   reportSnapshotToCsv,
@@ -17,9 +16,12 @@ const pipeline: PipelineConversionReport = {
   overall_win_rate: 0.5,
   stage_metrics: [
     { stage: 'Lead', count: 2, total_value: 0, weighted_value: 0, stage_share: 0.5 },
+    { stage: 'Qualified', count: 0, total_value: 0, weighted_value: 0, stage_share: 0 },
   ],
   transition_metrics: [
-    { from_stage: 'Lead', to_stage: 'Qualified', from_count: 2, to_count: 1, ratio: 0.5 },
+    { from_stage: 'Lead', to_stage: 'Qualified', from_count: 4, to_count: 1, ratio: 0.25 },
+    { from_stage: 'Qualified', to_stage: 'Proposal', from_count: 1, to_count: 0, ratio: 0 },
+    { from_stage: 'Proposal', to_stage: 'Negotiation', from_count: 0, to_count: 0, ratio: 0 },
   ],
 };
 
@@ -66,7 +68,7 @@ describe('report snapshot', () => {
     );
   });
 
-  it('exports the visible current-dataset numbers and an honesty note', () => {
+  it('exports snapshot counts and a separate explanation for recorded moves', () => {
     const rows = buildReportSnapshotRows({
       focus: '',
       pipeline,
@@ -76,9 +78,9 @@ describe('report snapshot', () => {
 
     expect(rows).toContainEqual({
       section: 'meta',
-      name: 'snapshot',
+      name: 'pipeline_conversion',
       field: 'note',
-      value: REPORT_SNAPSHOT_HONESTY_NOTE,
+      value: expect.stringContaining('Each undeleted deal counts once per pair'),
     });
     expect(rows).toContainEqual({
       section: 'pipeline',
@@ -87,10 +89,10 @@ describe('report snapshot', () => {
       value: '0.5',
     });
     expect(rows).toContainEqual({
-      section: 'pipeline_funnel',
-      name: 'Lead->Qualified',
-      field: 'current_stage_ratio',
-      value: '0.5',
+      section: 'pipeline_stage',
+      name: 'Qualified',
+      field: 'count',
+      value: '0',
     });
     expect(rows).toContainEqual({
       section: 'stale_deal',
@@ -98,6 +100,18 @@ describe('report snapshot', () => {
       field: 'quiet_days',
       value: '21',
     });
+  });
+
+  it('distinguishes recorded conversion, zero moves and an unobserved starting stage in CSV', () => {
+    const csv = reportSnapshotToCsv(buildReportSnapshotRows({ focus: 'pipeline', pipeline, activity, stale }));
+    expect(csv).toContain('pipeline_stage,Lead,count,2\n');
+    expect(csv).toContain('pipeline_stage,Qualified,count,0\n');
+    expect(csv).toContain('pipeline_conversion,Lead->Qualified,observed_deals,4\n');
+    expect(csv).toContain('pipeline_conversion,Lead->Qualified,converted_deals,1\n');
+    expect(csv).toContain('pipeline_conversion,Lead->Qualified,conversion_rate,0.25\n');
+    expect(csv).toContain('pipeline_conversion,Qualified->Proposal,conversion_rate,0\n');
+    expect(csv).toContain('pipeline_conversion,Proposal->Negotiation,conversion_rate,\n');
+    expect(csv).not.toMatch(/pipeline_funnel|current_stage_ratio|stale_deal|activity_type/);
   });
 
   it('keeps the snapshot limited to the current report focus', () => {
@@ -109,6 +123,7 @@ describe('report snapshot', () => {
     });
 
     expect(rows.some((row) => row.section.startsWith('pipeline'))).toBe(false);
+    expect(rows.some((row) => row.name === 'pipeline_conversion')).toBe(false);
     expect(rows.some((row) => row.section.startsWith('activity'))).toBe(false);
     expect(rows).toContainEqual({
       section: 'stale',
@@ -124,11 +139,28 @@ describe('report snapshot', () => {
         section: 'meta',
         name: 'snapshot',
         field: 'note',
-        value: 'Current dataset, not historical conversion',
+        value: 'Pipeline, activity and stale deals',
       },
     ]);
 
     expect(csv.startsWith('section,name,field,value\n')).toBe(true);
-    expect(csv).toContain('"Current dataset, not historical conversion"');
+    expect(csv).toContain('"Pipeline, activity and stale deals"');
+  });
+
+  it('protects spreadsheet-facing text and preserves numeric metrics', () => {
+    const csv = reportSnapshotToCsv([
+      { section: 'stale_deal', name: '=Demo', field: 'owner', value: '+Named user' },
+      { section: 'stale_deal', name: '=Demo', field: 'next_step', value: '\t@Reminder' },
+      { section: 'stale_deal', name: '-20', field: 'quiet_days', value: '-2' },
+      { section: 'stale_deal', name: '=Demo', field: 'quiet_days', value: '-2+3' },
+    ]);
+
+    expect(csv).toBe(
+      'section,name,field,value\n'
+      + "stale_deal,'=Demo,owner,'+Named user\n"
+      + "stale_deal,'=Demo,next_step,'\t@Reminder\n"
+      + "stale_deal,'-20,quiet_days,-2\n"
+      + "stale_deal,'=Demo,quiet_days,'-2+3\n",
+    );
   });
 });

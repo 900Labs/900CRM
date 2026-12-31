@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::storage::activities as activity_storage;
 use crate::utils::{
-    datetime::{local_today, local_today_ymd, now_iso8601, parse_date_only, parse_due_datetime},
+    datetime::{local_today, parse_date_only, parse_due_datetime},
     errors::{CrmError, CrmResult},
 };
 
@@ -103,15 +103,11 @@ pub fn is_overdue(due_date: Option<&str>, completed: bool) -> bool {
     let Some(due) = due_date else { return false };
     let trimmed = due.trim();
     if trimmed.len() == 10 {
-        if let Ok(due_day) = parse_date_only(trimmed) {
-            return due_day < local_today();
-        }
+        return parse_date_only(trimmed).is_ok_and(|due_day| due_day < local_today());
     }
 
-    match parse_due_datetime(trimmed) {
-        Ok(due_dt) => due_dt < chrono::Utc::now(),
-        Err(_) => trimmed < now_iso8601().as_str(),
-    }
+    parse_due_datetime(trimmed)
+        .is_ok_and(|due_dt| due_dt.timestamp_millis() < chrono::Utc::now().timestamp_millis())
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -145,9 +141,7 @@ pub struct ActivityStats {
 ///
 /// Returns [`CrmError::Database`] on storage failure.
 pub fn get_activity_stats(conn: &Connection) -> CrmResult<ActivityStats> {
-    let now = now_iso8601();
-    let local_today = local_today_ymd();
-    let counts = activity_storage::get_activity_stats_counts(conn, &now, &local_today)?;
+    let counts = activity_storage::get_activity_stats_counts(conn)?;
     let pending = counts.total - counts.completed - counts.overdue;
 
     Ok(ActivityStats {

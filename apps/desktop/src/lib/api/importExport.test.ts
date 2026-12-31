@@ -153,25 +153,25 @@ describe('import/export API', () => {
       importWithBackup(2, 1, ['Row 4']),
     );
     expect(invokeMock).toHaveBeenLastCalledWith('import_contacts_csv', {
-      file_path: '/tmp/contacts.csv',
+      grant_id: '/tmp/contacts.csv',
     });
 
     invokeMock.mockResolvedValueOnce(importWithBackup(2));
     await expect(importContactsJson('/tmp/contacts.json')).resolves.toEqual(importWithBackup(2));
     expect(invokeMock).toHaveBeenLastCalledWith('import_contacts_json', {
-      file_path: '/tmp/contacts.json',
+      grant_id: '/tmp/contacts.json',
     });
 
     invokeMock.mockResolvedValueOnce(2);
     await expect(exportContactsCsv('/tmp/contacts-export.csv')).resolves.toBe(2);
     expect(invokeMock).toHaveBeenLastCalledWith('export_contacts_csv', {
-      file_path: '/tmp/contacts-export.csv',
+      grant_id: '/tmp/contacts-export.csv',
     });
 
     invokeMock.mockResolvedValueOnce(2);
     await expect(exportContactsJson('/tmp/contacts-export.json')).resolves.toBe(2);
     expect(invokeMock).toHaveBeenLastCalledWith('export_contacts_json', {
-      file_path: '/tmp/contacts-export.json',
+      grant_id: '/tmp/contacts-export.json',
     });
   });
 
@@ -179,25 +179,25 @@ describe('import/export API', () => {
     invokeMock.mockResolvedValueOnce(importWithBackup(3));
     await expect(importDealsCsv('/tmp/deals.csv')).resolves.toEqual(importWithBackup(3));
     expect(invokeMock).toHaveBeenLastCalledWith('import_deals_csv', {
-      file_path: '/tmp/deals.csv',
+      grant_id: '/tmp/deals.csv',
     });
 
     invokeMock.mockResolvedValueOnce(importWithBackup(3));
     await expect(importDealsJson('/tmp/deals.json')).resolves.toEqual(importWithBackup(3));
     expect(invokeMock).toHaveBeenLastCalledWith('import_deals_json', {
-      file_path: '/tmp/deals.json',
+      grant_id: '/tmp/deals.json',
     });
 
     invokeMock.mockResolvedValueOnce(3);
     await expect(exportDealsCsv('/tmp/deals-export.csv')).resolves.toBe(3);
     expect(invokeMock).toHaveBeenLastCalledWith('export_deals_csv', {
-      file_path: '/tmp/deals-export.csv',
+      grant_id: '/tmp/deals-export.csv',
     });
 
     invokeMock.mockResolvedValueOnce(3);
     await expect(exportDealsJson('/tmp/deals-export.json')).resolves.toBe(3);
     expect(invokeMock).toHaveBeenLastCalledWith('export_deals_json', {
-      file_path: '/tmp/deals-export.json',
+      grant_id: '/tmp/deals-export.json',
     });
   });
 
@@ -205,25 +205,25 @@ describe('import/export API', () => {
     invokeMock.mockResolvedValueOnce(importWithBackup(2));
     await expect(importActivitiesCsv('/tmp/activities.csv')).resolves.toEqual(importWithBackup(2));
     expect(invokeMock).toHaveBeenLastCalledWith('import_activities_csv', {
-      file_path: '/tmp/activities.csv',
+      grant_id: '/tmp/activities.csv',
     });
 
     invokeMock.mockResolvedValueOnce(importWithBackup(2));
     await expect(importActivitiesJson('/tmp/activities.json')).resolves.toEqual(importWithBackup(2));
     expect(invokeMock).toHaveBeenLastCalledWith('import_activities_json', {
-      file_path: '/tmp/activities.json',
+      grant_id: '/tmp/activities.json',
     });
 
     invokeMock.mockResolvedValueOnce(2);
     await expect(exportActivitiesCsv('/tmp/activities-export.csv')).resolves.toBe(2);
     expect(invokeMock).toHaveBeenLastCalledWith('export_activities_csv', {
-      file_path: '/tmp/activities-export.csv',
+      grant_id: '/tmp/activities-export.csv',
     });
 
     invokeMock.mockResolvedValueOnce(2);
     await expect(exportActivitiesJson('/tmp/activities-export.json')).resolves.toBe(2);
     expect(invokeMock).toHaveBeenLastCalledWith('export_activities_json', {
-      file_path: '/tmp/activities-export.json',
+      grant_id: '/tmp/activities-export.json',
     });
   });
 
@@ -233,7 +233,7 @@ describe('import/export API', () => {
       importWithBackup(1),
     );
     expect(invokeMock).toHaveBeenLastCalledWith('import_organizations_csv', {
-      file_path: '/tmp/organizations.csv',
+      grant_id: '/tmp/organizations.csv',
     });
 
     invokeMock.mockResolvedValueOnce(importWithBackup(1));
@@ -241,19 +241,19 @@ describe('import/export API', () => {
       importWithBackup(1),
     );
     expect(invokeMock).toHaveBeenLastCalledWith('import_organizations_json', {
-      file_path: '/tmp/organizations.json',
+      grant_id: '/tmp/organizations.json',
     });
 
     invokeMock.mockResolvedValueOnce(1);
     await expect(exportOrganizationsCsv('/tmp/organizations-export.csv')).resolves.toBe(1);
     expect(invokeMock).toHaveBeenLastCalledWith('export_organizations_csv', {
-      file_path: '/tmp/organizations-export.csv',
+      grant_id: '/tmp/organizations-export.csv',
     });
 
     invokeMock.mockResolvedValueOnce(1);
     await expect(exportOrganizationsJson('/tmp/organizations-export.json')).resolves.toBe(1);
     expect(invokeMock).toHaveBeenLastCalledWith('export_organizations_json', {
-      file_path: '/tmp/organizations-export.json',
+      grant_id: '/tmp/organizations-export.json',
     });
   });
 
@@ -261,25 +261,25 @@ describe('import/export API', () => {
     invokeMock.mockResolvedValueOnce(importWithBackup(2));
     await expect(importNotesCsv('/tmp/notes.csv')).resolves.toEqual(importWithBackup(2));
     expect(invokeMock).toHaveBeenLastCalledWith('import_notes_csv', {
-      file_path: '/tmp/notes.csv',
+      grant_id: '/tmp/notes.csv',
     });
 
     invokeMock.mockResolvedValueOnce(importWithBackup(2));
     await expect(importNotesJson('/tmp/notes.json')).resolves.toEqual(importWithBackup(2));
     expect(invokeMock).toHaveBeenLastCalledWith('import_notes_json', {
-      file_path: '/tmp/notes.json',
+      grant_id: '/tmp/notes.json',
     });
 
     invokeMock.mockResolvedValueOnce(2);
     await expect(exportNotesCsv('/tmp/notes-export.csv')).resolves.toBe(2);
     expect(invokeMock).toHaveBeenLastCalledWith('export_notes_csv', {
-      file_path: '/tmp/notes-export.csv',
+      grant_id: '/tmp/notes-export.csv',
     });
 
     invokeMock.mockResolvedValueOnce(2);
     await expect(exportNotesJson('/tmp/notes-export.json')).resolves.toBe(2);
     expect(invokeMock).toHaveBeenLastCalledWith('export_notes_json', {
-      file_path: '/tmp/notes-export.json',
+      grant_id: '/tmp/notes-export.json',
     });
   });
 
@@ -289,7 +289,7 @@ describe('import/export API', () => {
       importWithBackup(2),
     );
     expect(invokeMock).toHaveBeenLastCalledWith('import_tag_definitions_csv', {
-      file_path: '/tmp/tag-definitions.csv',
+      grant_id: '/tmp/tag-definitions.csv',
     });
 
     invokeMock.mockResolvedValueOnce(importWithBackup(2));
@@ -297,19 +297,19 @@ describe('import/export API', () => {
       importWithBackup(2),
     );
     expect(invokeMock).toHaveBeenLastCalledWith('import_tag_definitions_json', {
-      file_path: '/tmp/tag-definitions.json',
+      grant_id: '/tmp/tag-definitions.json',
     });
 
     invokeMock.mockResolvedValueOnce(2);
     await expect(exportTagDefinitionsCsv('/tmp/tag-definitions-export.csv')).resolves.toBe(2);
     expect(invokeMock).toHaveBeenLastCalledWith('export_tag_definitions_csv', {
-      file_path: '/tmp/tag-definitions-export.csv',
+      grant_id: '/tmp/tag-definitions-export.csv',
     });
 
     invokeMock.mockResolvedValueOnce(2);
     await expect(exportTagDefinitionsJson('/tmp/tag-definitions-export.json')).resolves.toBe(2);
     expect(invokeMock).toHaveBeenLastCalledWith('export_tag_definitions_json', {
-      file_path: '/tmp/tag-definitions-export.json',
+      grant_id: '/tmp/tag-definitions-export.json',
     });
   });
 
@@ -319,7 +319,7 @@ describe('import/export API', () => {
       importCustomFieldDefinitionsCsv('/tmp/custom-field-definitions.csv'),
     ).resolves.toEqual(importWithBackup(2));
     expect(invokeMock).toHaveBeenLastCalledWith('import_custom_field_definitions_csv', {
-      file_path: '/tmp/custom-field-definitions.csv',
+      grant_id: '/tmp/custom-field-definitions.csv',
     });
 
     invokeMock.mockResolvedValueOnce(importWithBackup(2));
@@ -327,7 +327,7 @@ describe('import/export API', () => {
       importCustomFieldDefinitionsJson('/tmp/custom-field-definitions.json'),
     ).resolves.toEqual(importWithBackup(2));
     expect(invokeMock).toHaveBeenLastCalledWith('import_custom_field_definitions_json', {
-      file_path: '/tmp/custom-field-definitions.json',
+      grant_id: '/tmp/custom-field-definitions.json',
     });
 
     invokeMock.mockResolvedValueOnce(2);
@@ -335,7 +335,7 @@ describe('import/export API', () => {
       exportCustomFieldDefinitionsCsv('/tmp/custom-field-definitions-export.csv'),
     ).resolves.toBe(2);
     expect(invokeMock).toHaveBeenLastCalledWith('export_custom_field_definitions_csv', {
-      file_path: '/tmp/custom-field-definitions-export.csv',
+      grant_id: '/tmp/custom-field-definitions-export.csv',
     });
 
     invokeMock.mockResolvedValueOnce(2);
@@ -343,7 +343,7 @@ describe('import/export API', () => {
       exportCustomFieldDefinitionsJson('/tmp/custom-field-definitions-export.json'),
     ).resolves.toBe(2);
     expect(invokeMock).toHaveBeenLastCalledWith('export_custom_field_definitions_json', {
-      file_path: '/tmp/custom-field-definitions-export.json',
+      grant_id: '/tmp/custom-field-definitions-export.json',
     });
   });
 
@@ -351,25 +351,25 @@ describe('import/export API', () => {
     invokeMock.mockResolvedValueOnce(importWithBackup(1));
     await expect(importTagLinksCsv('/tmp/tag-links.csv')).resolves.toEqual(importWithBackup(1));
     expect(invokeMock).toHaveBeenLastCalledWith('import_tag_links_csv', {
-      file_path: '/tmp/tag-links.csv',
+      grant_id: '/tmp/tag-links.csv',
     });
 
     invokeMock.mockResolvedValueOnce(importWithBackup(1));
     await expect(importTagLinksJson('/tmp/tag-links.json')).resolves.toEqual(importWithBackup(1));
     expect(invokeMock).toHaveBeenLastCalledWith('import_tag_links_json', {
-      file_path: '/tmp/tag-links.json',
+      grant_id: '/tmp/tag-links.json',
     });
 
     invokeMock.mockResolvedValueOnce(1);
     await expect(exportTagLinksCsv('/tmp/tag-links-export.csv')).resolves.toBe(1);
     expect(invokeMock).toHaveBeenLastCalledWith('export_tag_links_csv', {
-      file_path: '/tmp/tag-links-export.csv',
+      grant_id: '/tmp/tag-links-export.csv',
     });
 
     invokeMock.mockResolvedValueOnce(1);
     await expect(exportTagLinksJson('/tmp/tag-links-export.json')).resolves.toBe(1);
     expect(invokeMock).toHaveBeenLastCalledWith('export_tag_links_json', {
-      file_path: '/tmp/tag-links-export.json',
+      grant_id: '/tmp/tag-links-export.json',
     });
   });
 
@@ -377,13 +377,13 @@ describe('import/export API', () => {
     invokeMock.mockResolvedValueOnce(4);
     await expect(exportAuditLogCsv('/tmp/audit-log-export.csv')).resolves.toBe(4);
     expect(invokeMock).toHaveBeenLastCalledWith('export_audit_log_csv', {
-      file_path: '/tmp/audit-log-export.csv',
+      grant_id: '/tmp/audit-log-export.csv',
     });
 
     invokeMock.mockResolvedValueOnce(4);
     await expect(exportAuditLogJson('/tmp/audit-log-export.json')).resolves.toBe(4);
     expect(invokeMock).toHaveBeenLastCalledWith('export_audit_log_json', {
-      file_path: '/tmp/audit-log-export.json',
+      grant_id: '/tmp/audit-log-export.json',
     });
   });
 
@@ -391,13 +391,13 @@ describe('import/export API', () => {
     invokeMock.mockResolvedValueOnce(3);
     await expect(exportProposedActionsCsv('/tmp/proposed-actions-export.csv')).resolves.toBe(3);
     expect(invokeMock).toHaveBeenLastCalledWith('export_proposed_actions_csv', {
-      file_path: '/tmp/proposed-actions-export.csv',
+      grant_id: '/tmp/proposed-actions-export.csv',
     });
 
     invokeMock.mockResolvedValueOnce(3);
     await expect(exportProposedActionsJson('/tmp/proposed-actions-export.json')).resolves.toBe(3);
     expect(invokeMock).toHaveBeenLastCalledWith('export_proposed_actions_json', {
-      file_path: '/tmp/proposed-actions-export.json',
+      grant_id: '/tmp/proposed-actions-export.json',
     });
   });
 
@@ -405,13 +405,13 @@ describe('import/export API', () => {
     invokeMock.mockResolvedValueOnce(2);
     await expect(exportExternalClientsCsv('/tmp/external-clients-export.csv')).resolves.toBe(2);
     expect(invokeMock).toHaveBeenLastCalledWith('export_external_clients_csv', {
-      file_path: '/tmp/external-clients-export.csv',
+      grant_id: '/tmp/external-clients-export.csv',
     });
 
     invokeMock.mockResolvedValueOnce(2);
     await expect(exportExternalClientsJson('/tmp/external-clients-export.json')).resolves.toBe(2);
     expect(invokeMock).toHaveBeenLastCalledWith('export_external_clients_json', {
-      file_path: '/tmp/external-clients-export.json',
+      grant_id: '/tmp/external-clients-export.json',
     });
   });
 
@@ -421,7 +421,7 @@ describe('import/export API', () => {
       exportExternalClientPermissionsCsv('/tmp/external-client-permissions-export.csv'),
     ).resolves.toBe(3);
     expect(invokeMock).toHaveBeenLastCalledWith('export_external_client_permissions_csv', {
-      file_path: '/tmp/external-client-permissions-export.csv',
+      grant_id: '/tmp/external-client-permissions-export.csv',
     });
 
     invokeMock.mockResolvedValueOnce(3);
@@ -429,7 +429,7 @@ describe('import/export API', () => {
       exportExternalClientPermissionsJson('/tmp/external-client-permissions-export.json'),
     ).resolves.toBe(3);
     expect(invokeMock).toHaveBeenLastCalledWith('export_external_client_permissions_json', {
-      file_path: '/tmp/external-client-permissions-export.json',
+      grant_id: '/tmp/external-client-permissions-export.json',
     });
   });
 
@@ -437,79 +437,79 @@ describe('import/export API', () => {
     invokeMock.mockResolvedValueOnce(importWithBackup(1));
     await importCsv('organizations', '/tmp/orgs.csv');
     expect(invokeMock).toHaveBeenLastCalledWith('import_organizations_csv', {
-      file_path: '/tmp/orgs.csv',
+      grant_id: '/tmp/orgs.csv',
     });
 
     invokeMock.mockResolvedValueOnce(1);
     await exportCsv('organizations', '/tmp/orgs-export.csv');
     expect(invokeMock).toHaveBeenLastCalledWith('export_organizations_csv', {
-      file_path: '/tmp/orgs-export.csv',
+      grant_id: '/tmp/orgs-export.csv',
     });
 
     invokeMock.mockResolvedValueOnce(importWithBackup(2));
     await importJson('contacts', '/tmp/contacts.json');
     expect(invokeMock).toHaveBeenLastCalledWith('import_contacts_json', {
-      file_path: '/tmp/contacts.json',
+      grant_id: '/tmp/contacts.json',
     });
 
     invokeMock.mockResolvedValueOnce(importWithBackup(1));
     await importCsv('activities', '/tmp/activities.csv');
     expect(invokeMock).toHaveBeenLastCalledWith('import_activities_csv', {
-      file_path: '/tmp/activities.csv',
+      grant_id: '/tmp/activities.csv',
     });
 
     invokeMock.mockResolvedValueOnce(1);
     await exportCsv('activities', '/tmp/activities-export.csv');
     expect(invokeMock).toHaveBeenLastCalledWith('export_activities_csv', {
-      file_path: '/tmp/activities-export.csv',
+      grant_id: '/tmp/activities-export.csv',
     });
 
     invokeMock.mockResolvedValueOnce(importWithBackup(2));
     await importCsv('notes', '/tmp/notes.csv');
     expect(invokeMock).toHaveBeenLastCalledWith('import_notes_csv', {
-      file_path: '/tmp/notes.csv',
+      grant_id: '/tmp/notes.csv',
     });
 
     invokeMock.mockResolvedValueOnce(2);
     await exportCsv('notes', '/tmp/notes-export.csv');
     expect(invokeMock).toHaveBeenLastCalledWith('export_notes_csv', {
-      file_path: '/tmp/notes-export.csv',
+      grant_id: '/tmp/notes-export.csv',
     });
 
     invokeMock.mockResolvedValueOnce(importWithBackup(1));
     await importCsv('tag_definitions', '/tmp/tag-definitions.csv');
     expect(invokeMock).toHaveBeenLastCalledWith('import_tag_definitions_csv', {
-      file_path: '/tmp/tag-definitions.csv',
+      grant_id: '/tmp/tag-definitions.csv',
     });
 
     invokeMock.mockResolvedValueOnce(1);
     await exportCsv('tag_links', '/tmp/tag-links-export.csv');
     expect(invokeMock).toHaveBeenLastCalledWith('export_tag_links_csv', {
-      file_path: '/tmp/tag-links-export.csv',
+      grant_id: '/tmp/tag-links-export.csv',
     });
 
     invokeMock.mockResolvedValueOnce(2);
     await exportCsv('audit_log', '/tmp/audit-log-export.csv');
     expect(invokeMock).toHaveBeenLastCalledWith('export_audit_log_csv', {
-      file_path: '/tmp/audit-log-export.csv',
+      grant_id: '/tmp/audit-log-export.csv',
     });
 
     invokeMock.mockResolvedValueOnce(3);
     await exportCsv('proposed_actions', '/tmp/proposed-actions-export.csv');
     expect(invokeMock).toHaveBeenLastCalledWith('export_proposed_actions_csv', {
-      file_path: '/tmp/proposed-actions-export.csv',
+      grant_id: '/tmp/proposed-actions-export.csv',
     });
 
     invokeMock.mockResolvedValueOnce(2);
     await exportCsv('external_clients', '/tmp/external-clients-export.csv');
     expect(invokeMock).toHaveBeenLastCalledWith('export_external_clients_csv', {
-      file_path: '/tmp/external-clients-export.csv',
+      grant_id: '/tmp/external-clients-export.csv',
     });
 
     invokeMock.mockResolvedValueOnce(3);
     await exportCsv('external_client_permissions', '/tmp/external-client-permissions-export.csv');
     expect(invokeMock).toHaveBeenLastCalledWith('export_external_client_permissions_csv', {
-      file_path: '/tmp/external-client-permissions-export.csv',
+      grant_id: '/tmp/external-client-permissions-export.csv',
     });
   });
 
@@ -517,67 +517,67 @@ describe('import/export API', () => {
     invokeMock.mockResolvedValueOnce(importWithBackup(2));
     await importData('deals', 'json', '/tmp/deals.json');
     expect(invokeMock).toHaveBeenLastCalledWith('import_deals_json', {
-      file_path: '/tmp/deals.json',
+      grant_id: '/tmp/deals.json',
     });
 
     invokeMock.mockResolvedValueOnce(importWithBackup(3));
     await importData('contacts', 'csv', '/tmp/contacts.csv');
     expect(invokeMock).toHaveBeenLastCalledWith('import_contacts_csv', {
-      file_path: '/tmp/contacts.csv',
+      grant_id: '/tmp/contacts.csv',
     });
 
     invokeMock.mockResolvedValueOnce(1);
     await exportJson('organizations', '/tmp/orgs-export.json');
     expect(invokeMock).toHaveBeenLastCalledWith('export_organizations_json', {
-      file_path: '/tmp/orgs-export.json',
+      grant_id: '/tmp/orgs-export.json',
     });
 
     invokeMock.mockResolvedValueOnce(2);
     await exportData('deals', 'json', '/tmp/deals-export.json');
     expect(invokeMock).toHaveBeenLastCalledWith('export_deals_json', {
-      file_path: '/tmp/deals-export.json',
+      grant_id: '/tmp/deals-export.json',
     });
 
     invokeMock.mockResolvedValueOnce(3);
     await exportData('contacts', 'csv', '/tmp/contacts-export.csv');
     expect(invokeMock).toHaveBeenLastCalledWith('export_contacts_csv', {
-      file_path: '/tmp/contacts-export.csv',
+      grant_id: '/tmp/contacts-export.csv',
     });
 
     invokeMock.mockResolvedValueOnce(importWithBackup(1));
     await importData('activities', 'json', '/tmp/activities.json');
     expect(invokeMock).toHaveBeenLastCalledWith('import_activities_json', {
-      file_path: '/tmp/activities.json',
+      grant_id: '/tmp/activities.json',
     });
 
     invokeMock.mockResolvedValueOnce(1);
     await exportData('activities', 'csv', '/tmp/activities-export.csv');
     expect(invokeMock).toHaveBeenLastCalledWith('export_activities_csv', {
-      file_path: '/tmp/activities-export.csv',
+      grant_id: '/tmp/activities-export.csv',
     });
 
     invokeMock.mockResolvedValueOnce(4);
     await exportJson('audit_log', '/tmp/audit-log-export.json');
     expect(invokeMock).toHaveBeenLastCalledWith('export_audit_log_json', {
-      file_path: '/tmp/audit-log-export.json',
+      grant_id: '/tmp/audit-log-export.json',
     });
 
     invokeMock.mockResolvedValueOnce(4);
     await exportData('audit_log', 'json', '/tmp/audit-log-export.json');
     expect(invokeMock).toHaveBeenLastCalledWith('export_audit_log_json', {
-      file_path: '/tmp/audit-log-export.json',
+      grant_id: '/tmp/audit-log-export.json',
     });
 
     invokeMock.mockResolvedValueOnce(3);
     await exportData('proposed_actions', 'json', '/tmp/proposed-actions-export.json');
     expect(invokeMock).toHaveBeenLastCalledWith('export_proposed_actions_json', {
-      file_path: '/tmp/proposed-actions-export.json',
+      grant_id: '/tmp/proposed-actions-export.json',
     });
 
     invokeMock.mockResolvedValueOnce(2);
     await exportData('external_clients', 'json', '/tmp/external-clients-export.json');
     expect(invokeMock).toHaveBeenLastCalledWith('export_external_clients_json', {
-      file_path: '/tmp/external-clients-export.json',
+      grant_id: '/tmp/external-clients-export.json',
     });
 
     invokeMock.mockResolvedValueOnce(3);
@@ -587,7 +587,7 @@ describe('import/export API', () => {
       '/tmp/external-client-permissions-export.json',
     );
     expect(invokeMock).toHaveBeenLastCalledWith('export_external_client_permissions_json', {
-      file_path: '/tmp/external-client-permissions-export.json',
+      grant_id: '/tmp/external-client-permissions-export.json',
     });
   });
 
@@ -595,7 +595,7 @@ describe('import/export API', () => {
     invokeMock.mockResolvedValueOnce(importWithBackup(1));
     await importContactsCsv('/tmp/contacts.csv', { mergeDuplicates: true });
     expect(invokeMock).toHaveBeenLastCalledWith('import_contacts_csv', {
-      file_path: '/tmp/contacts.csv',
+      grant_id: '/tmp/contacts.csv',
       merge_duplicates: true,
     });
 
@@ -605,7 +605,7 @@ describe('import/export API', () => {
       mergeDuplicates: true,
     });
     expect(invokeMock).toHaveBeenLastCalledWith('import_contacts_json_with_mapping', {
-      file_path: '/tmp/contacts.json',
+      grant_id: '/tmp/contacts.json',
       mapping: contactMapping,
       merge_duplicates: true,
     });
@@ -613,21 +613,21 @@ describe('import/export API', () => {
     invokeMock.mockResolvedValueOnce(importWithBackup(1));
     await importOrganizationsJson('/tmp/organizations.json', { mergeDuplicates: true });
     expect(invokeMock).toHaveBeenLastCalledWith('import_organizations_json', {
-      file_path: '/tmp/organizations.json',
+      grant_id: '/tmp/organizations.json',
       merge_duplicates: true,
     });
 
     invokeMock.mockResolvedValueOnce(importWithBackup(1));
     await importDealsCsv('/tmp/deals.csv', { mergeDuplicates: true });
     expect(invokeMock).toHaveBeenLastCalledWith('import_deals_csv', {
-      file_path: '/tmp/deals.csv',
+      grant_id: '/tmp/deals.csv',
       merge_duplicates: true,
     });
 
     invokeMock.mockResolvedValueOnce(importWithBackup(1));
     await importData('deals', 'json', '/tmp/deals.json', { mergeDuplicates: true });
     expect(invokeMock).toHaveBeenLastCalledWith('import_deals_json', {
-      file_path: '/tmp/deals.json',
+      grant_id: '/tmp/deals.json',
       merge_duplicates: true,
     });
 
@@ -637,7 +637,7 @@ describe('import/export API', () => {
       mergeDuplicates: true,
     });
     expect(invokeMock).toHaveBeenLastCalledWith('import_deals_json_with_mapping', {
-      file_path: '/tmp/deals.json',
+      grant_id: '/tmp/deals.json',
       mapping: dealMapping,
       merge_duplicates: true,
     });
@@ -666,7 +666,7 @@ describe('import/export API', () => {
       duplicate_warning_count: 1,
     });
     expect(invokeMock).toHaveBeenLastCalledWith('preflight_contacts_csv_import', {
-      file_path: '/tmp/contacts.csv',
+      grant_id: '/tmp/contacts.csv',
     });
 
     invokeMock.mockResolvedValueOnce({
@@ -680,7 +680,7 @@ describe('import/export API', () => {
       total_rows: 1,
     });
     expect(invokeMock).toHaveBeenLastCalledWith('preflight_organizations_csv_import', {
-      file_path: '/tmp/organizations.csv',
+      grant_id: '/tmp/organizations.csv',
     });
 
     invokeMock.mockResolvedValueOnce({
@@ -694,7 +694,7 @@ describe('import/export API', () => {
       duplicate_warning_count: 1,
     });
     expect(invokeMock).toHaveBeenLastCalledWith('preflight_deals_csv_import', {
-      file_path: '/tmp/deals.csv',
+      grant_id: '/tmp/deals.csv',
     });
 
     invokeMock.mockResolvedValueOnce({
@@ -708,7 +708,7 @@ describe('import/export API', () => {
       duplicate_warning_count: 0,
     });
     expect(invokeMock).toHaveBeenLastCalledWith('preflight_activities_csv_import', {
-      file_path: '/tmp/activities.csv',
+      grant_id: '/tmp/activities.csv',
     });
 
     invokeMock.mockResolvedValueOnce({
@@ -722,7 +722,7 @@ describe('import/export API', () => {
       duplicate_warning_count: 0,
     });
     expect(invokeMock).toHaveBeenLastCalledWith('preflight_notes_csv_import', {
-      file_path: '/tmp/notes.csv',
+      grant_id: '/tmp/notes.csv',
     });
 
     invokeMock.mockResolvedValueOnce({
@@ -736,7 +736,7 @@ describe('import/export API', () => {
       duplicate_warning_count: 0,
     });
     expect(invokeMock).toHaveBeenLastCalledWith('preflight_tag_definitions_csv_import', {
-      file_path: '/tmp/tag-definitions.csv',
+      grant_id: '/tmp/tag-definitions.csv',
     });
 
     invokeMock.mockResolvedValueOnce({
@@ -750,7 +750,7 @@ describe('import/export API', () => {
       duplicate_warning_count: 0,
     });
     expect(invokeMock).toHaveBeenLastCalledWith('preflight_tag_links_csv_import', {
-      file_path: '/tmp/tag-links.csv',
+      grant_id: '/tmp/tag-links.csv',
     });
   });
 
@@ -763,7 +763,7 @@ describe('import/export API', () => {
     });
     await preflightCsv('organizations', '/tmp/orgs.csv');
     expect(invokeMock).toHaveBeenLastCalledWith('preflight_organizations_csv_import', {
-      file_path: '/tmp/orgs.csv',
+      grant_id: '/tmp/orgs.csv',
     });
 
     invokeMock.mockResolvedValueOnce({
@@ -774,7 +774,7 @@ describe('import/export API', () => {
     });
     await preflightCsv('deals', '/tmp/deals.csv');
     expect(invokeMock).toHaveBeenLastCalledWith('preflight_deals_csv_import', {
-      file_path: '/tmp/deals.csv',
+      grant_id: '/tmp/deals.csv',
     });
 
     invokeMock.mockResolvedValueOnce({
@@ -785,7 +785,7 @@ describe('import/export API', () => {
     });
     await preflightCsv('activities', '/tmp/activities.csv');
     expect(invokeMock).toHaveBeenLastCalledWith('preflight_activities_csv_import', {
-      file_path: '/tmp/activities.csv',
+      grant_id: '/tmp/activities.csv',
     });
 
     invokeMock.mockResolvedValueOnce({
@@ -796,7 +796,7 @@ describe('import/export API', () => {
     });
     await preflightCsv('notes', '/tmp/notes.csv');
     expect(invokeMock).toHaveBeenLastCalledWith('preflight_notes_csv_import', {
-      file_path: '/tmp/notes.csv',
+      grant_id: '/tmp/notes.csv',
     });
 
     invokeMock.mockResolvedValueOnce({
@@ -807,7 +807,7 @@ describe('import/export API', () => {
     });
     await preflightCsv('tag_definitions', '/tmp/tag-definitions.csv');
     expect(invokeMock).toHaveBeenLastCalledWith('preflight_tag_definitions_csv_import', {
-      file_path: '/tmp/tag-definitions.csv',
+      grant_id: '/tmp/tag-definitions.csv',
     });
 
     invokeMock.mockResolvedValueOnce({
@@ -818,7 +818,7 @@ describe('import/export API', () => {
     });
     await preflightCsv('tag_links', '/tmp/tag-links.csv');
     expect(invokeMock).toHaveBeenLastCalledWith('preflight_tag_links_csv_import', {
-      file_path: '/tmp/tag-links.csv',
+      grant_id: '/tmp/tag-links.csv',
     });
   });
 
@@ -845,7 +845,7 @@ describe('import/export API', () => {
       duplicate_warning_count: 1,
     });
     expect(invokeMock).toHaveBeenLastCalledWith('preflight_contacts_json_import', {
-      file_path: '/tmp/contacts.json',
+      grant_id: '/tmp/contacts.json',
     });
 
     invokeMock.mockResolvedValueOnce({
@@ -859,7 +859,7 @@ describe('import/export API', () => {
       total_rows: 1,
     });
     expect(invokeMock).toHaveBeenLastCalledWith('preflight_organizations_json_import', {
-      file_path: '/tmp/organizations.json',
+      grant_id: '/tmp/organizations.json',
     });
 
     invokeMock.mockResolvedValueOnce({
@@ -873,7 +873,7 @@ describe('import/export API', () => {
       duplicate_warning_count: 1,
     });
     expect(invokeMock).toHaveBeenLastCalledWith('preflight_deals_json_import', {
-      file_path: '/tmp/deals.json',
+      grant_id: '/tmp/deals.json',
     });
 
     invokeMock.mockResolvedValueOnce({
@@ -887,7 +887,7 @@ describe('import/export API', () => {
       duplicate_warning_count: 0,
     });
     expect(invokeMock).toHaveBeenLastCalledWith('preflight_activities_json_import', {
-      file_path: '/tmp/activities.json',
+      grant_id: '/tmp/activities.json',
     });
 
     invokeMock.mockResolvedValueOnce({
@@ -901,7 +901,7 @@ describe('import/export API', () => {
       duplicate_warning_count: 0,
     });
     expect(invokeMock).toHaveBeenLastCalledWith('preflight_notes_json_import', {
-      file_path: '/tmp/notes.json',
+      grant_id: '/tmp/notes.json',
     });
 
     invokeMock.mockResolvedValueOnce({
@@ -915,7 +915,7 @@ describe('import/export API', () => {
       duplicate_warning_count: 0,
     });
     expect(invokeMock).toHaveBeenLastCalledWith('preflight_tag_definitions_json_import', {
-      file_path: '/tmp/tag-definitions.json',
+      grant_id: '/tmp/tag-definitions.json',
     });
 
     invokeMock.mockResolvedValueOnce({
@@ -929,7 +929,7 @@ describe('import/export API', () => {
       duplicate_warning_count: 0,
     });
     expect(invokeMock).toHaveBeenLastCalledWith('preflight_tag_links_json_import', {
-      file_path: '/tmp/tag-links.json',
+      grant_id: '/tmp/tag-links.json',
     });
   });
 
@@ -942,7 +942,7 @@ describe('import/export API', () => {
     });
     await preflightJson('organizations', '/tmp/orgs.json');
     expect(invokeMock).toHaveBeenLastCalledWith('preflight_organizations_json_import', {
-      file_path: '/tmp/orgs.json',
+      grant_id: '/tmp/orgs.json',
     });
 
     invokeMock.mockResolvedValueOnce({
@@ -953,7 +953,7 @@ describe('import/export API', () => {
     });
     await preflightJson('deals', '/tmp/deals.json');
     expect(invokeMock).toHaveBeenLastCalledWith('preflight_deals_json_import', {
-      file_path: '/tmp/deals.json',
+      grant_id: '/tmp/deals.json',
     });
 
     invokeMock.mockResolvedValueOnce({
@@ -964,7 +964,7 @@ describe('import/export API', () => {
     });
     await preflightJson('activities', '/tmp/activities.json');
     expect(invokeMock).toHaveBeenLastCalledWith('preflight_activities_json_import', {
-      file_path: '/tmp/activities.json',
+      grant_id: '/tmp/activities.json',
     });
 
     invokeMock.mockResolvedValueOnce({
@@ -975,7 +975,7 @@ describe('import/export API', () => {
     });
     await preflightJson('notes', '/tmp/notes.json');
     expect(invokeMock).toHaveBeenLastCalledWith('preflight_notes_json_import', {
-      file_path: '/tmp/notes.json',
+      grant_id: '/tmp/notes.json',
     });
 
     invokeMock.mockResolvedValueOnce({
@@ -986,7 +986,7 @@ describe('import/export API', () => {
     });
     await preflightJson('tag_definitions', '/tmp/tag-definitions.json');
     expect(invokeMock).toHaveBeenLastCalledWith('preflight_tag_definitions_json_import', {
-      file_path: '/tmp/tag-definitions.json',
+      grant_id: '/tmp/tag-definitions.json',
     });
 
     invokeMock.mockResolvedValueOnce({
@@ -997,7 +997,7 @@ describe('import/export API', () => {
     });
     await preflightJson('tag_links', '/tmp/tag-links.json');
     expect(invokeMock).toHaveBeenLastCalledWith('preflight_tag_links_json_import', {
-      file_path: '/tmp/tag-links.json',
+      grant_id: '/tmp/tag-links.json',
     });
   });
 
@@ -1011,43 +1011,43 @@ describe('import/export API', () => {
     invokeMock.mockResolvedValueOnce(preview);
     await expect(previewContactsJsonImport('/tmp/contacts.json')).resolves.toEqual(preview);
     expect(invokeMock).toHaveBeenLastCalledWith('preview_contacts_json_import', {
-      file_path: '/tmp/contacts.json',
+      grant_id: '/tmp/contacts.json',
     });
 
     invokeMock.mockResolvedValueOnce({ ...preview, headers: ['title'] });
     await previewDealsJsonImport('/tmp/deals.json');
     expect(invokeMock).toHaveBeenLastCalledWith('preview_deals_json_import', {
-      file_path: '/tmp/deals.json',
+      grant_id: '/tmp/deals.json',
     });
 
     invokeMock.mockResolvedValueOnce({ ...preview, headers: ['activity_type', 'title'] });
     await previewActivitiesJsonImport('/tmp/activities.json');
     expect(invokeMock).toHaveBeenLastCalledWith('preview_activities_json_import', {
-      file_path: '/tmp/activities.json',
+      grant_id: '/tmp/activities.json',
     });
 
     invokeMock.mockResolvedValueOnce({ ...preview, headers: ['name'] });
     await previewOrganizationsJsonImport('/tmp/organizations.json');
     expect(invokeMock).toHaveBeenLastCalledWith('preview_organizations_json_import', {
-      file_path: '/tmp/organizations.json',
+      grant_id: '/tmp/organizations.json',
     });
 
     invokeMock.mockResolvedValueOnce({ ...preview, headers: ['entity_type', 'entity_id', 'content'] });
     await previewNotesJsonImport('/tmp/notes.json');
     expect(invokeMock).toHaveBeenLastCalledWith('preview_notes_json_import', {
-      file_path: '/tmp/notes.json',
+      grant_id: '/tmp/notes.json',
     });
 
     invokeMock.mockResolvedValueOnce(preview);
     await previewTagDefinitionsJsonImport('/tmp/tag-definitions.json');
     expect(invokeMock).toHaveBeenLastCalledWith('preview_tag_definitions_json_import', {
-      file_path: '/tmp/tag-definitions.json',
+      grant_id: '/tmp/tag-definitions.json',
     });
 
     invokeMock.mockResolvedValueOnce(preview);
     await previewTagLinksJsonImport('/tmp/tag-links.json');
     expect(invokeMock).toHaveBeenLastCalledWith('preview_tag_links_json_import', {
-      file_path: '/tmp/tag-links.json',
+      grant_id: '/tmp/tag-links.json',
     });
   });
 
@@ -1060,7 +1060,7 @@ describe('import/export API', () => {
 
     await previewJson('organizations', '/tmp/orgs.json');
     expect(invokeMock).toHaveBeenLastCalledWith('preview_organizations_json_import', {
-      file_path: '/tmp/orgs.json',
+      grant_id: '/tmp/orgs.json',
     });
 
     invokeMock.mockResolvedValueOnce({
@@ -1071,7 +1071,7 @@ describe('import/export API', () => {
 
     await previewJson('activities', '/tmp/activities.json');
     expect(invokeMock).toHaveBeenLastCalledWith('preview_activities_json_import', {
-      file_path: '/tmp/activities.json',
+      grant_id: '/tmp/activities.json',
     });
 
     invokeMock.mockResolvedValueOnce({
@@ -1082,7 +1082,7 @@ describe('import/export API', () => {
 
     await previewJson('notes', '/tmp/notes.json');
     expect(invokeMock).toHaveBeenLastCalledWith('preview_notes_json_import', {
-      file_path: '/tmp/notes.json',
+      grant_id: '/tmp/notes.json',
     });
 
     invokeMock.mockResolvedValueOnce({
@@ -1093,7 +1093,7 @@ describe('import/export API', () => {
 
     await previewJson('tag_definitions', '/tmp/tag-definitions.json');
     expect(invokeMock).toHaveBeenLastCalledWith('preview_tag_definitions_json_import', {
-      file_path: '/tmp/tag-definitions.json',
+      grant_id: '/tmp/tag-definitions.json',
     });
 
     invokeMock.mockResolvedValueOnce({
@@ -1104,7 +1104,7 @@ describe('import/export API', () => {
 
     await previewJson('tag_links', '/tmp/tag-links.json');
     expect(invokeMock).toHaveBeenLastCalledWith('preview_tag_links_json_import', {
-      file_path: '/tmp/tag-links.json',
+      grant_id: '/tmp/tag-links.json',
     });
   });
 
@@ -1121,7 +1121,7 @@ describe('import/export API', () => {
       importWithBackup(1),
     );
     expect(invokeMock).toHaveBeenLastCalledWith('import_contacts_csv_with_mapping', {
-      file_path: '/tmp/contacts.csv',
+      grant_id: '/tmp/contacts.csv',
       mapping,
     });
 
@@ -1135,7 +1135,7 @@ describe('import/export API', () => {
     expect(invokeMock).toHaveBeenLastCalledWith(
       'preflight_contacts_csv_import_with_mapping',
       {
-        file_path: '/tmp/contacts.csv',
+        grant_id: '/tmp/contacts.csv',
         mapping,
       },
     );
@@ -1154,7 +1154,7 @@ describe('import/export API', () => {
       importWithBackup(1),
     );
     expect(invokeMock).toHaveBeenLastCalledWith('import_contacts_json_with_mapping', {
-      file_path: '/tmp/contacts.json',
+      grant_id: '/tmp/contacts.json',
       mapping,
     });
 
@@ -1168,7 +1168,7 @@ describe('import/export API', () => {
     expect(invokeMock).toHaveBeenLastCalledWith(
       'preflight_contacts_json_import_with_mapping',
       {
-        file_path: '/tmp/contacts.json',
+        grant_id: '/tmp/contacts.json',
         mapping,
       },
     );
@@ -1183,7 +1183,7 @@ describe('import/export API', () => {
     invokeMock.mockResolvedValueOnce(importWithBackup(1));
     await importContactsJsonWithMapping('/tmp/contacts.json', mapping);
     expect(invokeMock).toHaveBeenLastCalledWith('import_contacts_json_with_mapping', {
-      file_path: '/tmp/contacts.json',
+      grant_id: '/tmp/contacts.json',
       mapping,
     });
 
@@ -1197,7 +1197,7 @@ describe('import/export API', () => {
     expect(invokeMock).toHaveBeenLastCalledWith(
       'preflight_contacts_json_import_with_mapping',
       {
-        file_path: '/tmp/contacts.json',
+        grant_id: '/tmp/contacts.json',
         mapping,
       },
     );
@@ -1214,7 +1214,7 @@ describe('import/export API', () => {
     invokeMock.mockResolvedValueOnce(importWithBackup(1));
     await importOrganizationsCsvWithMapping('/tmp/organizations.csv', mapping);
     expect(invokeMock).toHaveBeenLastCalledWith('import_organizations_csv_with_mapping', {
-      file_path: '/tmp/organizations.csv',
+      grant_id: '/tmp/organizations.csv',
       mapping,
     });
 
@@ -1228,7 +1228,7 @@ describe('import/export API', () => {
     expect(invokeMock).toHaveBeenLastCalledWith(
       'preflight_organizations_csv_import_with_mapping',
       {
-        file_path: '/tmp/organizations.csv',
+        grant_id: '/tmp/organizations.csv',
         mapping,
       },
     );
@@ -1245,7 +1245,7 @@ describe('import/export API', () => {
     invokeMock.mockResolvedValueOnce(importWithBackup(1));
     await importOrganizationsJsonWithMapping('/tmp/organizations.json', mapping);
     expect(invokeMock).toHaveBeenLastCalledWith('import_organizations_json_with_mapping', {
-      file_path: '/tmp/organizations.json',
+      grant_id: '/tmp/organizations.json',
       mapping,
     });
 
@@ -1259,7 +1259,7 @@ describe('import/export API', () => {
     expect(invokeMock).toHaveBeenLastCalledWith(
       'preflight_organizations_json_import_with_mapping',
       {
-        file_path: '/tmp/organizations.json',
+        grant_id: '/tmp/organizations.json',
         mapping,
       },
     );
@@ -1276,7 +1276,7 @@ describe('import/export API', () => {
     invokeMock.mockResolvedValueOnce(importWithBackup(1));
     await importDealsCsvWithMapping('/tmp/deals.csv', mapping);
     expect(invokeMock).toHaveBeenLastCalledWith('import_deals_csv_with_mapping', {
-      file_path: '/tmp/deals.csv',
+      grant_id: '/tmp/deals.csv',
       mapping,
     });
 
@@ -1290,7 +1290,7 @@ describe('import/export API', () => {
     expect(invokeMock).toHaveBeenLastCalledWith(
       'preflight_deals_csv_import_with_mapping',
       {
-        file_path: '/tmp/deals.csv',
+        grant_id: '/tmp/deals.csv',
         mapping,
       },
     );
@@ -1307,7 +1307,7 @@ describe('import/export API', () => {
     invokeMock.mockResolvedValueOnce(importWithBackup(1));
     await importDealsJsonWithMapping('/tmp/deals.json', mapping);
     expect(invokeMock).toHaveBeenLastCalledWith('import_deals_json_with_mapping', {
-      file_path: '/tmp/deals.json',
+      grant_id: '/tmp/deals.json',
       mapping,
     });
 
@@ -1321,7 +1321,7 @@ describe('import/export API', () => {
     expect(invokeMock).toHaveBeenLastCalledWith(
       'preflight_deals_json_import_with_mapping',
       {
-        file_path: '/tmp/deals.json',
+        grant_id: '/tmp/deals.json',
         mapping,
       },
     );
@@ -1339,7 +1339,7 @@ describe('import/export API', () => {
     invokeMock.mockResolvedValueOnce(importWithBackup(1));
     await importActivitiesCsvWithMapping('/tmp/activities.csv', mapping);
     expect(invokeMock).toHaveBeenLastCalledWith('import_activities_csv_with_mapping', {
-      file_path: '/tmp/activities.csv',
+      grant_id: '/tmp/activities.csv',
       mapping,
     });
 
@@ -1353,7 +1353,7 @@ describe('import/export API', () => {
     expect(invokeMock).toHaveBeenLastCalledWith(
       'preflight_activities_csv_import_with_mapping',
       {
-        file_path: '/tmp/activities.csv',
+        grant_id: '/tmp/activities.csv',
         mapping,
       },
     );
@@ -1371,7 +1371,7 @@ describe('import/export API', () => {
     invokeMock.mockResolvedValueOnce(importWithBackup(1));
     await importActivitiesJsonWithMapping('/tmp/activities.json', mapping);
     expect(invokeMock).toHaveBeenLastCalledWith('import_activities_json_with_mapping', {
-      file_path: '/tmp/activities.json',
+      grant_id: '/tmp/activities.json',
       mapping,
     });
 
@@ -1385,7 +1385,7 @@ describe('import/export API', () => {
     expect(invokeMock).toHaveBeenLastCalledWith(
       'preflight_activities_json_import_with_mapping',
       {
-        file_path: '/tmp/activities.json',
+        grant_id: '/tmp/activities.json',
         mapping,
       },
     );
@@ -1402,7 +1402,7 @@ describe('import/export API', () => {
     invokeMock.mockResolvedValueOnce(importWithBackup(1));
     await importNotesCsvWithMapping('/tmp/notes.csv', csvMapping);
     expect(invokeMock).toHaveBeenLastCalledWith('import_notes_csv_with_mapping', {
-      file_path: '/tmp/notes.csv',
+      grant_id: '/tmp/notes.csv',
       mapping: csvMapping,
     });
 
@@ -1414,7 +1414,7 @@ describe('import/export API', () => {
     });
     await preflightNotesCsvImportWithMapping('/tmp/notes.csv', csvMapping);
     expect(invokeMock).toHaveBeenLastCalledWith('preflight_notes_csv_import_with_mapping', {
-      file_path: '/tmp/notes.csv',
+      grant_id: '/tmp/notes.csv',
       mapping: csvMapping,
     });
 
@@ -1427,7 +1427,7 @@ describe('import/export API', () => {
     invokeMock.mockResolvedValueOnce(importWithBackup(1));
     await importNotesJsonWithMapping('/tmp/notes.json', jsonMapping);
     expect(invokeMock).toHaveBeenLastCalledWith('import_notes_json_with_mapping', {
-      file_path: '/tmp/notes.json',
+      grant_id: '/tmp/notes.json',
       mapping: jsonMapping,
     });
 
@@ -1439,7 +1439,7 @@ describe('import/export API', () => {
     });
     await preflightNotesJsonImportWithMapping('/tmp/notes.json', jsonMapping);
     expect(invokeMock).toHaveBeenLastCalledWith('preflight_notes_json_import_with_mapping', {
-      file_path: '/tmp/notes.json',
+      grant_id: '/tmp/notes.json',
       mapping: jsonMapping,
     });
   });
@@ -1454,7 +1454,7 @@ describe('import/export API', () => {
     invokeMock.mockResolvedValueOnce(importWithBackup(1));
     await importTagDefinitionsCsvWithMapping('/tmp/tag-definitions.csv', csvMapping);
     expect(invokeMock).toHaveBeenLastCalledWith('import_tag_definitions_csv_with_mapping', {
-      file_path: '/tmp/tag-definitions.csv',
+      grant_id: '/tmp/tag-definitions.csv',
       mapping: csvMapping,
     });
 
@@ -1468,7 +1468,7 @@ describe('import/export API', () => {
     expect(invokeMock).toHaveBeenLastCalledWith(
       'preflight_tag_definitions_csv_import_with_mapping',
       {
-        file_path: '/tmp/tag-definitions.csv',
+        grant_id: '/tmp/tag-definitions.csv',
         mapping: csvMapping,
       },
     );
@@ -1481,7 +1481,7 @@ describe('import/export API', () => {
     invokeMock.mockResolvedValueOnce(importWithBackup(1));
     await importTagDefinitionsJsonWithMapping('/tmp/tag-definitions.json', jsonMapping);
     expect(invokeMock).toHaveBeenLastCalledWith('import_tag_definitions_json_with_mapping', {
-      file_path: '/tmp/tag-definitions.json',
+      grant_id: '/tmp/tag-definitions.json',
       mapping: jsonMapping,
     });
 
@@ -1495,7 +1495,7 @@ describe('import/export API', () => {
     expect(invokeMock).toHaveBeenLastCalledWith(
       'preflight_tag_definitions_json_import_with_mapping',
       {
-        file_path: '/tmp/tag-definitions.json',
+        grant_id: '/tmp/tag-definitions.json',
         mapping: jsonMapping,
       },
     );
@@ -1516,7 +1516,7 @@ describe('import/export API', () => {
     expect(invokeMock).toHaveBeenLastCalledWith(
       'import_custom_field_definitions_csv_with_mapping',
       {
-        file_path: '/tmp/custom-field-definitions.csv',
+        grant_id: '/tmp/custom-field-definitions.csv',
         mapping: csvMapping,
       },
     );
@@ -1534,7 +1534,7 @@ describe('import/export API', () => {
     expect(invokeMock).toHaveBeenLastCalledWith(
       'preflight_custom_field_definitions_csv_import_with_mapping',
       {
-        file_path: '/tmp/custom-field-definitions.csv',
+        grant_id: '/tmp/custom-field-definitions.csv',
         mapping: csvMapping,
       },
     );
@@ -1553,7 +1553,7 @@ describe('import/export API', () => {
     expect(invokeMock).toHaveBeenLastCalledWith(
       'import_custom_field_definitions_json_with_mapping',
       {
-        file_path: '/tmp/custom-field-definitions.json',
+        grant_id: '/tmp/custom-field-definitions.json',
         mapping: jsonMapping,
       },
     );
@@ -1571,7 +1571,7 @@ describe('import/export API', () => {
     expect(invokeMock).toHaveBeenLastCalledWith(
       'preflight_custom_field_definitions_json_import_with_mapping',
       {
-        file_path: '/tmp/custom-field-definitions.json',
+        grant_id: '/tmp/custom-field-definitions.json',
         mapping: jsonMapping,
       },
     );
@@ -1581,9 +1581,30 @@ describe('import/export API', () => {
     expect(invokeMock).toHaveBeenLastCalledWith(
       'preview_custom_field_definitions_json_import',
       {
-        file_path: '/tmp/custom-field-definitions.json',
+        grant_id: '/tmp/custom-field-definitions.json',
       },
     );
+  });
+
+  it('maps custom field definition preflight commands without field mappings', async () => {
+    const report = {
+      entity_type: 'custom_field_definitions',
+      total_rows: 1,
+      duplicate_warning_count: 0,
+      warnings: [],
+    };
+
+    invokeMock.mockResolvedValueOnce(report);
+    expect(await preflightCustomFieldDefinitionsCsvImport('/tmp/fields.csv')).toEqual(report);
+    expect(invokeMock).toHaveBeenLastCalledWith('preflight_custom_field_definitions_csv_import', {
+      grant_id: '/tmp/fields.csv',
+    });
+
+    invokeMock.mockResolvedValueOnce(report);
+    expect(await preflightCustomFieldDefinitionsJsonImport('/tmp/fields.json')).toEqual(report);
+    expect(invokeMock).toHaveBeenLastCalledWith('preflight_custom_field_definitions_json_import', {
+      grant_id: '/tmp/fields.json',
+    });
   });
 
   it('maps tag link CSV and JSON import/preflight commands with field mappings', async () => {
@@ -1597,7 +1618,7 @@ describe('import/export API', () => {
     invokeMock.mockResolvedValueOnce(importWithBackup(1));
     await importTagLinksCsvWithMapping('/tmp/tag-links.csv', csvMapping);
     expect(invokeMock).toHaveBeenLastCalledWith('import_tag_links_csv_with_mapping', {
-      file_path: '/tmp/tag-links.csv',
+      grant_id: '/tmp/tag-links.csv',
       mapping: csvMapping,
     });
 
@@ -1611,7 +1632,7 @@ describe('import/export API', () => {
     expect(invokeMock).toHaveBeenLastCalledWith(
       'preflight_tag_links_csv_import_with_mapping',
       {
-        file_path: '/tmp/tag-links.csv',
+        grant_id: '/tmp/tag-links.csv',
         mapping: csvMapping,
       },
     );
@@ -1625,7 +1646,7 @@ describe('import/export API', () => {
     invokeMock.mockResolvedValueOnce(importWithBackup(1));
     await importTagLinksJsonWithMapping('/tmp/tag-links.json', jsonMapping);
     expect(invokeMock).toHaveBeenLastCalledWith('import_tag_links_json_with_mapping', {
-      file_path: '/tmp/tag-links.json',
+      grant_id: '/tmp/tag-links.json',
       mapping: jsonMapping,
     });
 
@@ -1639,7 +1660,7 @@ describe('import/export API', () => {
     expect(invokeMock).toHaveBeenLastCalledWith(
       'preflight_tag_links_json_import_with_mapping',
       {
-        file_path: '/tmp/tag-links.json',
+        grant_id: '/tmp/tag-links.json',
         mapping: jsonMapping,
       },
     );
@@ -1654,7 +1675,7 @@ describe('import/export API', () => {
     invokeMock.mockResolvedValueOnce(importWithBackup(1));
     await importCsvWithMapping('organizations', '/tmp/orgs.csv', mapping);
     expect(invokeMock).toHaveBeenLastCalledWith('import_organizations_csv_with_mapping', {
-      file_path: '/tmp/orgs.csv',
+      grant_id: '/tmp/orgs.csv',
       mapping,
     });
 
@@ -1668,7 +1689,7 @@ describe('import/export API', () => {
     expect(invokeMock).toHaveBeenLastCalledWith(
       'preflight_organizations_csv_import_with_mapping',
       {
-        file_path: '/tmp/orgs.csv',
+        grant_id: '/tmp/orgs.csv',
         mapping,
       },
     );
@@ -1683,7 +1704,7 @@ describe('import/export API', () => {
       mergeDuplicates: true,
     });
     expect(invokeMock).toHaveBeenLastCalledWith('import_deals_csv_with_mapping', {
-      file_path: '/tmp/deals.csv',
+      grant_id: '/tmp/deals.csv',
       mapping: dealMapping,
       merge_duplicates: true,
     });
@@ -1698,7 +1719,7 @@ describe('import/export API', () => {
     expect(invokeMock).toHaveBeenLastCalledWith(
       'preflight_deals_csv_import_with_mapping',
       {
-        file_path: '/tmp/deals.csv',
+        grant_id: '/tmp/deals.csv',
         mapping: dealMapping,
       },
     );
@@ -1711,7 +1732,7 @@ describe('import/export API', () => {
     invokeMock.mockResolvedValueOnce(importWithBackup(1));
     await importCsvWithMapping('activities', '/tmp/activities.csv', activityMapping);
     expect(invokeMock).toHaveBeenLastCalledWith('import_activities_csv_with_mapping', {
-      file_path: '/tmp/activities.csv',
+      grant_id: '/tmp/activities.csv',
       mapping: activityMapping,
     });
 
@@ -1725,7 +1746,7 @@ describe('import/export API', () => {
     expect(invokeMock).toHaveBeenLastCalledWith(
       'preflight_activities_csv_import_with_mapping',
       {
-        file_path: '/tmp/activities.csv',
+        grant_id: '/tmp/activities.csv',
         mapping: activityMapping,
       },
     );
@@ -1739,7 +1760,7 @@ describe('import/export API', () => {
     invokeMock.mockResolvedValueOnce(importWithBackup(1));
     await importCsvWithMapping('notes', '/tmp/notes.csv', noteMapping);
     expect(invokeMock).toHaveBeenLastCalledWith('import_notes_csv_with_mapping', {
-      file_path: '/tmp/notes.csv',
+      grant_id: '/tmp/notes.csv',
       mapping: noteMapping,
     });
 
@@ -1751,7 +1772,7 @@ describe('import/export API', () => {
     });
     await preflightCsvWithMapping('notes', '/tmp/notes.csv', noteMapping);
     expect(invokeMock).toHaveBeenLastCalledWith('preflight_notes_csv_import_with_mapping', {
-      file_path: '/tmp/notes.csv',
+      grant_id: '/tmp/notes.csv',
       mapping: noteMapping,
     });
 
@@ -1763,7 +1784,7 @@ describe('import/export API', () => {
     invokeMock.mockResolvedValueOnce(importWithBackup(1));
     await importCsvWithMapping('tag_definitions', '/tmp/tag-definitions.csv', tagDefinitionMapping);
     expect(invokeMock).toHaveBeenLastCalledWith('import_tag_definitions_csv_with_mapping', {
-      file_path: '/tmp/tag-definitions.csv',
+      grant_id: '/tmp/tag-definitions.csv',
       mapping: tagDefinitionMapping,
     });
 
@@ -1777,7 +1798,7 @@ describe('import/export API', () => {
     expect(invokeMock).toHaveBeenLastCalledWith(
       'preflight_tag_definitions_csv_import_with_mapping',
       {
-        file_path: '/tmp/tag-definitions.csv',
+        grant_id: '/tmp/tag-definitions.csv',
         mapping: tagDefinitionMapping,
       },
     );
@@ -1791,7 +1812,7 @@ describe('import/export API', () => {
     invokeMock.mockResolvedValueOnce(importWithBackup(1));
     await importCsvWithMapping('tag_links', '/tmp/tag-links.csv', tagLinkMapping);
     expect(invokeMock).toHaveBeenLastCalledWith('import_tag_links_csv_with_mapping', {
-      file_path: '/tmp/tag-links.csv',
+      grant_id: '/tmp/tag-links.csv',
       mapping: tagLinkMapping,
     });
 
@@ -1805,7 +1826,7 @@ describe('import/export API', () => {
     expect(invokeMock).toHaveBeenLastCalledWith(
       'preflight_tag_links_csv_import_with_mapping',
       {
-        file_path: '/tmp/tag-links.csv',
+        grant_id: '/tmp/tag-links.csv',
         mapping: tagLinkMapping,
       },
     );
@@ -1820,7 +1841,7 @@ describe('import/export API', () => {
     invokeMock.mockResolvedValueOnce(importWithBackup(1));
     await importJsonWithMapping('organizations', '/tmp/orgs.json', mapping);
     expect(invokeMock).toHaveBeenLastCalledWith('import_organizations_json_with_mapping', {
-      file_path: '/tmp/orgs.json',
+      grant_id: '/tmp/orgs.json',
       mapping,
     });
 
@@ -1834,7 +1855,7 @@ describe('import/export API', () => {
     expect(invokeMock).toHaveBeenLastCalledWith(
       'preflight_organizations_json_import_with_mapping',
       {
-        file_path: '/tmp/orgs.json',
+        grant_id: '/tmp/orgs.json',
         mapping,
       },
     );
@@ -1849,7 +1870,7 @@ describe('import/export API', () => {
       mergeDuplicates: true,
     });
     expect(invokeMock).toHaveBeenLastCalledWith('import_deals_json_with_mapping', {
-      file_path: '/tmp/deals.json',
+      grant_id: '/tmp/deals.json',
       mapping: dealMapping,
       merge_duplicates: true,
     });
@@ -1864,7 +1885,7 @@ describe('import/export API', () => {
     expect(invokeMock).toHaveBeenLastCalledWith(
       'preflight_deals_json_import_with_mapping',
       {
-        file_path: '/tmp/deals.json',
+        grant_id: '/tmp/deals.json',
         mapping: dealMapping,
       },
     );
@@ -1877,7 +1898,7 @@ describe('import/export API', () => {
     invokeMock.mockResolvedValueOnce(importWithBackup(1));
     await importJsonWithMapping('activities', '/tmp/activities.json', activityMapping);
     expect(invokeMock).toHaveBeenLastCalledWith('import_activities_json_with_mapping', {
-      file_path: '/tmp/activities.json',
+      grant_id: '/tmp/activities.json',
       mapping: activityMapping,
     });
 
@@ -1891,7 +1912,7 @@ describe('import/export API', () => {
     expect(invokeMock).toHaveBeenLastCalledWith(
       'preflight_activities_json_import_with_mapping',
       {
-        file_path: '/tmp/activities.json',
+        grant_id: '/tmp/activities.json',
         mapping: activityMapping,
       },
     );
@@ -1905,7 +1926,7 @@ describe('import/export API', () => {
     invokeMock.mockResolvedValueOnce(importWithBackup(1));
     await importJsonWithMapping('notes', '/tmp/notes.json', noteMapping);
     expect(invokeMock).toHaveBeenLastCalledWith('import_notes_json_with_mapping', {
-      file_path: '/tmp/notes.json',
+      grant_id: '/tmp/notes.json',
       mapping: noteMapping,
     });
 
@@ -1917,7 +1938,7 @@ describe('import/export API', () => {
     });
     await preflightJsonWithMapping('notes', '/tmp/notes.json', noteMapping);
     expect(invokeMock).toHaveBeenLastCalledWith('preflight_notes_json_import_with_mapping', {
-      file_path: '/tmp/notes.json',
+      grant_id: '/tmp/notes.json',
       mapping: noteMapping,
     });
 
@@ -1929,7 +1950,7 @@ describe('import/export API', () => {
     invokeMock.mockResolvedValueOnce(importWithBackup(1));
     await importJsonWithMapping('tag_definitions', '/tmp/tag-definitions.json', tagDefinitionMapping);
     expect(invokeMock).toHaveBeenLastCalledWith('import_tag_definitions_json_with_mapping', {
-      file_path: '/tmp/tag-definitions.json',
+      grant_id: '/tmp/tag-definitions.json',
       mapping: tagDefinitionMapping,
     });
 
@@ -1943,7 +1964,7 @@ describe('import/export API', () => {
     expect(invokeMock).toHaveBeenLastCalledWith(
       'preflight_tag_definitions_json_import_with_mapping',
       {
-        file_path: '/tmp/tag-definitions.json',
+        grant_id: '/tmp/tag-definitions.json',
         mapping: tagDefinitionMapping,
       },
     );
@@ -1957,7 +1978,7 @@ describe('import/export API', () => {
     invokeMock.mockResolvedValueOnce(importWithBackup(1));
     await importJsonWithMapping('tag_links', '/tmp/tag-links.json', tagLinkMapping);
     expect(invokeMock).toHaveBeenLastCalledWith('import_tag_links_json_with_mapping', {
-      file_path: '/tmp/tag-links.json',
+      grant_id: '/tmp/tag-links.json',
       mapping: tagLinkMapping,
     });
 
@@ -1971,7 +1992,7 @@ describe('import/export API', () => {
     expect(invokeMock).toHaveBeenLastCalledWith(
       'preflight_tag_links_json_import_with_mapping',
       {
-        file_path: '/tmp/tag-links.json',
+        grant_id: '/tmp/tag-links.json',
         mapping: tagLinkMapping,
       },
     );

@@ -34,6 +34,14 @@ describe('reviewCountsStore', () => {
     expect(reviewCountsStore.pendingCount).toBe(4);
   });
 
+  it('reports a failed workspace refresh without losing the previous count', async () => {
+    reviewCountsStore.pendingCount = 4;
+    listPendingMock.mockRejectedValueOnce(new Error('offline'));
+
+    await expect(reviewCountsStore.refresh({ requireFresh: true })).rejects.toThrow('offline');
+    expect(reviewCountsStore.pendingCount).toBe(4);
+  });
+
   it('caps the badge label at 99+', () => {
     reviewCountsStore.pendingCount = 120;
     expect(reviewCountsStore.formatCount()).toBe('99+');

@@ -43,6 +43,16 @@ describe('activity workbench', () => {
     expect(bucketActivityByDueDate(activity({ dueDate: '2026-07-07', status: 'completed' }), NOW)).toBe('completed');
   });
 
+  it('uses seven calendar days across a clock change and marks elapsed timed tasks overdue', () => {
+    const now = new Date(2026, 2, 8, 23, 30);
+    const elapsedTime = new Date(2026, 2, 8, 22, 30).toISOString();
+    const futureTime = new Date(2026, 2, 8, 23, 59).toISOString();
+    expect(bucketActivityByDueDate(activity({ dueDate: elapsedTime }), now)).toBe('overdue');
+    expect(bucketActivityByDueDate(activity({ dueDate: futureTime }), now)).toBe('today');
+    expect(bucketActivityByDueDate(activity({ dueDate: '2026-03-15' }), now)).toBe('thisWeek');
+    expect(bucketActivityByDueDate(activity({ dueDate: '2026-03-16' }), now)).toBe('later');
+  });
+
   it('builds bucket counts and keeps completed separate from open work', () => {
     const workbench = buildActivityWorkbench([
       activity({ id: 'overdue', dueDate: '2026-07-07' }),
@@ -81,6 +91,36 @@ describe('activity workbench', () => {
 
     expect(workbench.buckets.find((bucket) => bucket.bucket === 'thisWeek')?.activities.map((item) => item.id))
       .toEqual(['first', 'second', 'third']);
+  });
+
+  it('orders same-day work by due time and breaks ties by newest update', () => {
+    const early = new Date('2026-07-09T09:00:00').toISOString();
+    const late = new Date('2026-07-09T15:00:00').toISOString();
+    const workbench = buildActivityWorkbench([
+      activity({ id: 'afternoon', dueDate: late, updatedAt: '2026-07-08T08:00:00Z' }),
+      activity({ id: 'earlier-update', dueDate: early }),
+      activity({ id: 'latest-update', dueDate: early, updatedAt: '2026-07-07T18:00:00Z' }),
+      activity({ id: 'date-only', dueDate: '2026-07-09' }),
+    ], NOW);
+
+    expect(workbench.buckets.find((bucket) => bucket.bucket === 'thisWeek')?.activities.map((item) => item.id))
+      .toEqual(['date-only', 'latest-update', 'earlier-update', 'afternoon']);
+  });
+
+  it('keeps recent logs near the top of completed history regardless of their due date', () => {
+    const workbench = buildActivityWorkbench([
+      activity({ id: 'older', status: 'completed', dueDate: '2026-07-02' }),
+      activity({ id: 'newest', status: 'completed', dueDate: null, updatedAt: '2026-07-08T13:00:00Z' }),
+      activity({
+        id: 'recent',
+        status: 'completed',
+        dueDate: new Date('2026-07-07T15:00:00').toISOString(),
+        updatedAt: '2026-07-07T13:00:00Z',
+      }),
+    ], NOW);
+
+    expect(workbench.buckets.find((bucket) => bucket.bucket === 'completed')?.activities.map((item) => item.id))
+      .toEqual(['newest', 'recent', 'older']);
   });
 
   it('generates local snooze dates and maps bucket filters to status filters', () => {

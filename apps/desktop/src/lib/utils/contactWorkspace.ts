@@ -48,9 +48,9 @@ export function deriveContactHealth({
 }: {
   isLoading: boolean;
   openDealCount: number;
-  pendingActivities: Activity[];
-  overdueActivities: Activity[];
-  nextActivity: Activity | null;
+  pendingActivities: Pick<Activity, 'subject'>[];
+  overdueActivities: Pick<Activity, 'subject'>[];
+  nextActivity: Pick<Activity, 'subject'> | null;
 }): ContactHealth {
   if (isLoading) {
     return { state: 'loading', tone: 'neutral' };

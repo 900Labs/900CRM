@@ -2,12 +2,12 @@
   /**
    * ActivityFeed.svelte — Chronological activity timeline for 900CRM.
    *
-   * Displays a list of activities with type icons, relative timestamps,
-   * and linked entity names. Used on Dashboard and ContactDetail.
+   * Displays activity types, due dates or times, and linked entity names.
+   * Used on the Dashboard and record detail screens.
    */
 
   import type { Activity } from '$lib/api/activities';
-  import { t } from '$lib/i18n';
+  import { getLocale, t } from '$lib/i18n';
   import type {
     ActivityRelationshipItem,
     ActivityRelationshipLabels,
@@ -34,6 +34,9 @@
     activities = [],
     loading = false,
     maxItems = 10,
+    pageable = false,
+    paginationKey = '',
+    revealActivityId = null,
     showEmpty = true,
     compact = false,
     relationshipsByActivityId = {},
@@ -43,6 +46,9 @@
     activities?: Activity[];
     loading?: boolean;
     maxItems?: number;
+    pageable?: boolean;
+    paginationKey?: string;
+    revealActivityId?: string | null;
     showEmpty?: boolean;
     compact?: boolean;
     relationshipsByActivityId?: Record<string, ActivityRelationshipLabels>;
@@ -52,7 +58,29 @@
 
   // ── Derived ────────────────────────────────────────────────────────────────
 
-  const visible = $derived(activities.slice(0, maxItems));
+  let pageSelection = $state({ key: '', index: 0 });
+  let lastRevealedActivityId: string | null = null;
+  const pageSize = $derived(Math.max(1, maxItems));
+  const totalPages = $derived(Math.max(1, Math.ceil(activities.length / pageSize)));
+  const page = $derived(pageable && pageSelection.key === paginationKey
+    ? Math.min(pageSelection.index, totalPages - 1)
+    : 0);
+  const visible = $derived(activities.slice(page * pageSize, (page + 1) * pageSize));
+
+  $effect(() => {
+    const id = revealActivityId;
+    if (!pageable || loading || !id || id === lastRevealedActivityId) return;
+
+    const index = activities.findIndex((activity) => activity.id === id);
+    if (index < 0) return;
+
+    lastRevealedActivityId = id;
+    changePage(Math.floor(index / pageSize));
+  });
+
+  function changePage(index: number) {
+    pageSelection = { key: paginationKey, index };
+  }
 
   function iconForType(type: string): string {
     const icons: Record<string, string> = {
@@ -68,9 +96,9 @@
   }
 
   function colorForStatus(status: string): string {
-    if (status === 'completed') return 'var(--color-success-500)';
-    if (status === 'overdue')   return 'var(--color-danger-500)';
-    return 'var(--color-primary-500)';
+    if (status === 'completed') return 'var(--text-success)';
+    if (status === 'overdue')   return 'var(--text-danger)';
+    return 'var(--text-accent)';
   }
 
   function typeLabel(type: string): string {
@@ -156,6 +184,7 @@
     <ul class="activity-list" role="list">
       {#each visible as activity (activity.id)}
         {@const labels = relationshipLabels(activity.id)}
+        {@const dueLabel = activity.dueDate && formatActivityDue(activity.dueDate, getLocale())}
         <li class="activity-item" class:completed={activity.status === 'completed'}>
           <!-- Icon -->
           <div
@@ -170,21 +199,22 @@
 
           <!-- Content -->
           <div class="activity-content">
-            <p class="activity-subject">{activity.subject}</p>
+            <p class="activity-subject"><bdi>{activity.subject}</bdi></p>
             <div class="activity-meta">
               <span class="activity-type-label">{typeLabel(activity.type)}</span>
               {#if activity.contactName}
                 <span class="activity-dot" aria-hidden="true">·</span>
-                <span>{activity.contactName}</span>
+                <bdi>{activity.contactName}</bdi>
               {/if}
-              {#if activity.dueDate}
+              {#if dueLabel}
                 <span class="activity-dot" aria-hidden="true">·</span>
-                <span
+                <time
+                  datetime={activity.dueDate}
                   class="activity-time"
                   class:overdue={activity.status === 'overdue'}
                 >
-                  {formatActivityDue(activity.dueDate)}
-                </span>
+                  {dueLabel}
+                </time>
               {/if}
             </div>
             {#if showRelationshipBreadcrumbs && hasRelationships(labels)}
@@ -202,12 +232,12 @@
                         })}
                       >
                         <span class="activity-breadcrumb-type">{group.label}</span>
-                        <span>{item.label}</span>
+                        <bdi>{item.label}</bdi>
                       </button>
                     {:else}
                       <span class="activity-breadcrumb activity-breadcrumb-static">
                         <span class="activity-breadcrumb-type">{group.label}</span>
-                        <span>{item.label}</span>
+                        <bdi>{item.label}</bdi>
                       </span>
                     {/if}
                   {/each}
@@ -225,6 +255,17 @@
         </li>
       {/each}
     </ul>
+    {#if pageable && totalPages > 1}
+      <div class="activity-pagination">
+        <button class="btn btn-ghost btn-sm" type="button" disabled={page === 0} onclick={() => changePage(page - 1)}>
+          {t('common.previous')}
+        </button>
+        <span aria-live="polite" dir="ltr">{page + 1} / {totalPages}</span>
+        <button class="btn btn-ghost btn-sm" type="button" disabled={page + 1 >= totalPages} onclick={() => changePage(page + 1)}>
+          {t('common.next')}
+        </button>
+      </div>
+    {/if}
   {/if}
 </div>
 
@@ -240,21 +281,23 @@
     gap: 0;
   }
 
+  .activity-pagination {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--space-3);
+  }
+
   .activity-item {
     display: flex;
     align-items: flex-start;
     gap: var(--space-4);
     padding: var(--space-4) 0;
     border-block-end: var(--border-width) solid var(--border-subtle);
-    transition: opacity var(--duration-fast) var(--ease-out);
   }
 
   .activity-item:last-child {
     border-block-end: none;
-  }
-
-  .activity-item.completed {
-    opacity: 0.6;
   }
 
   .activity-icon-wrap {

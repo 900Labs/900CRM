@@ -54,6 +54,12 @@ pub enum CrmError {
     /// and connection errors.
     Database(String),
 
+    /// An encrypted database needs its passphrase before it can be read.
+    EncryptionKeyRequired(String),
+
+    /// A passphrase could not authenticate the encrypted database.
+    EncryptionKeyRejected(String),
+
     /// A requested entity was not found.
     ///
     /// For example: a contact ID that does not exist in the database,
@@ -92,6 +98,9 @@ impl fmt::Display for CrmError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             CrmError::Database(msg) => write!(f, "Database error: {}", msg),
+            CrmError::EncryptionKeyRequired(msg) | CrmError::EncryptionKeyRejected(msg) => {
+                f.write_str(msg)
+            }
             CrmError::NotFound(msg) => write!(f, "Not found: {}", msg),
             CrmError::InvalidInput(msg) => write!(f, "Invalid input: {}", msg),
             CrmError::Sync(msg) => write!(f, "Sync error: {}", msg),
@@ -125,6 +134,8 @@ impl Serialize for CrmError {
 
         let (kind, message) = match self {
             CrmError::Database(m) => ("Database", m.as_str()),
+            CrmError::EncryptionKeyRequired(m) => ("EncryptionKeyRequired", m.as_str()),
+            CrmError::EncryptionKeyRejected(m) => ("EncryptionKeyRejected", m.as_str()),
             CrmError::NotFound(m) => ("NotFound", m.as_str()),
             CrmError::InvalidInput(m) => ("InvalidInput", m.as_str()),
             CrmError::Sync(m) => ("Sync", m.as_str()),

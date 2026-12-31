@@ -25,12 +25,15 @@ If you are new to the codebase, read this document before diving into the source
 
 ## High-Level Overview
 
-900CRM is a two-process desktop application built on [Tauri v2](https://tauri.app/). The two processes are:
+900CRM uses [Tauri v2](https://tauri.app/) to connect two components.
 
 1. **Rust backend** — a Tauri shell in `apps/desktop/src-tauri` plus shared CRM logic in `crates/crm-core`. Handles all data operations, business logic, file I/O, and import/export.
 2. **WebView frontend** — a Svelte 5 application rendered in the system WebView. Handles all UI rendering and user interaction. Cannot access the OS directly.
 
-The two processes communicate via **Tauri IPC**: the frontend calls named commands, the backend executes them, and returns results as serialized JSON.
+The frontend calls named commands over **Tauri IPC**. The backend executes
+them and returns serialized results. The WebView can run multiple helper
+processes. [Desktop memory measurements](docs/LOW_RESOURCE.md#reading-native-memory)
+include both the main process and those helpers.
 
 ```
 ┌──────────────────────────────────────────────────────────────────┐
@@ -64,7 +67,7 @@ The two processes communicate via **Tauri IPC**: the frontend calls named comman
 │    │   900CRM/900crm.db) │        │  │  (invoke wrappers)   │  │  │
 │    └────────────────────┘        └──┴──────────────────────┴──┘  │
 │                                                                  │
-│                    Tauri IPC bridge (JSON over stdin/stdout)      │
+│                    Tauri IPC bridge (serialized messages)         │
 └──────────────────────────────────────────────────────────────────┘
 ```
 
@@ -88,6 +91,7 @@ apps/desktop/src-tauri/src/
 │   ├── contact_commands.rs    create_contact, get_contact, list_contacts,
 │   │                          update_contact, delete_contact, restore_contact,
 │   │                          search_contacts, list_contact_duplicate_candidates,
+│   │                          list_contact_duplicate_page, list_contact_insights,
 │   │                          merge_contacts
 │   │
 │   ├── organization_commands.rs
@@ -128,6 +132,8 @@ apps/desktop/src-tauri/src/
 │   │                          export_organizations_csv
 │   │
 │   ├── dashboard_commands.rs  get_dashboard_stats
+│   ├── seller_rules.rs        get_seller_rules, save_seller_rules,
+│   │                          list_seller_rule_drafts, confirm_seller_rule_draft
 │   ├── report_commands.rs     get_pipeline_conversion_report,
 │   │                          get_activity_funnel_report
 │   ├── search_commands.rs     global_search
@@ -154,6 +160,12 @@ apps/desktop/src-tauri/src/
 │   │                          list_custom_field_values,
 │   │                          list_custom_field_values_for_type
 │   │
+│   ├── quotes.rs              Quote commands
+│   ├── folder_merge.rs        Folder transfer commands
+│   ├── protection.rs          Workspace protection commands
+│   ├── path_guard.rs          Local file grant validation
+│   ├── saved_view_commands.rs Saved view commands
+│   ├── link_commands.rs       Entity link commands
 │   ├── email_commands.rs      test_email_server_connection
 │   ├── sync_commands.rs       get_sync_status, trigger_sync
 │   ├── backup_commands.rs     create_local_backup, validate_local_backup,
@@ -175,8 +187,11 @@ crates/crm-core/src/
 ├── storage/                   SQLite access layer. All SQL lives here.
 │   ├── db.rs                  Database opening and migration setup
 │   ├── contacts.rs            Contact persistence
+│   ├── contact_insights.rs    Visible contact lookups and activity cursors
 │   ├── deals.rs               Deal persistence
 │   ├── activities.rs          Activity persistence
+│   ├── links.rs               Entity link persistence
+│   ├── saved_views.rs         Saved view persistence
 │   ├── sync.rs                Changelog and sync persistence
 │   ├── settings.rs            Settings persistence
 │   └── search.rs              FTS persistence
@@ -190,7 +205,7 @@ crates/crm-core/src/
 └── utils/                     Shared utility modules.
 ```
 
-### Rust Placeholders (`crates/crm-mcp/`, `crates/crm-sdk/`)
+### MCP and SDK (`crates/crm-mcp/`, `crates/crm-sdk/`)
 
 ```
 crates/crm-mcp/src/main.rs     Optional local MCP stdio boundary.
@@ -307,7 +322,7 @@ Commands (`apps/desktop/src-tauri/src/commands/`) are the entry points for all f
 
 1. Deserialize input (Tauri handles JSON deserialization automatically)
 2. Validate input (call `crm-core` validation functions)
-3. Acquire a database connection from the managed connection pool
+3. Access the active workspace through managed application state
 4. Call the appropriate `crm-core` service or engine function
 5. Return the result (Tauri serializes to JSON automatically)
 
@@ -334,7 +349,7 @@ User clicks "Add Contact"
          │
          ▼
 [Svelte component]
-ContactEditor.svelte → validates form fields locally
+Contacts.svelte → handles contact form input
          │
          ▼
 [API layer]
@@ -348,7 +363,7 @@ invoke('create_contact', { data: formData })
 [Rust command handler]
 apps/desktop/src-tauri/src/commands/contact_commands.rs → create_contact(data, state)
   • Input deserialized from JSON
-  • State (DB connection pool) acquired
+  • Active workspace state acquired
          │
          ▼
 [CRM Engine]
@@ -390,7 +405,7 @@ ContactList re-renders reactively with new contact visible
 
 ## Offline-First Design
 
-Offline-first means the application works correctly when there is no internet connection, and that network connectivity is **never a prerequisite** for any feature. This is the default operating mode, not a fallback.
+Core CRM work runs without an internet connection. Optional connection tests and manual software updates use the network only when requested.
 
 ### Core Principle: Local SQLite is the Source of Truth
 
@@ -400,32 +415,44 @@ All reads and writes go to the local SQLite database. There is no "optimistic UI
 
 The Rust backend does not make outbound network calls as part of normal CRM
 operation. Optional email endpoint tests are user-initiated and can open TCP
-connections to the SMTP or IMAP host entered by the user. The WebView is
+connections after the backend checks the saved opt-in, protocol, port
+and resolved addresses. [Privacy](docs/PRIVACY.md) lists supported ports.
+
+The [signed build](docs/SIGNED_RELEASES.md) uses both a frontend flag and a
+platform-scoped Tauri capability. The [update controls](apps/desktop/src/lib/components/SignedUpdates.svelte)
+hold the downloaded update until the user asks to install. Canceling or leaving
+the pane releases it when the request finishes. During installation and restart
+the app opens a modal dialog to prevent new edits. No update state enters SQLite.
+
+The native picker issues a short-lived identifier for a single file or folder
+and operation. Desktop import, export, folder transfer and backup commands use this identifier.
+Rust keeps the path, verifies it again on use and returns a display label.
+The application creates pre-import backups itself and issues a separate
+restore selection for each. The WebView is
 restricted by the Tauri capability model and a local-first content security
 policy; CRM data access still goes through Tauri IPC and `crm-core`.
 
 ### Sync Readiness
 
-Current sync support is a local readiness foundation, not a real multi-device
-sync transport. Mutating service paths write local `sync_changelog` entries, and
-Settings stores `sync_enabled` plus `sync_url` values. The current desktop sync
-commands report local status and trigger-state results, but they do not push to
-or pull from a sync server.
+The separate folder merge workflow transfers supported records by file.
+Network sync remains unavailable. Service paths record local `sync_changelog`
+entries and Settings stores `sync_enabled` plus `sync_url`. Desktop sync commands
+report status without contacting a server.
 
 See the [Sync Protocol](#sync-protocol) section for the implemented boundary and
 future design direction.
 
 ### File Size Rationale
 
-The installer is under 8 MB because 900CRM uses the system's built-in WebView (Edge on Windows, WebKit on macOS, WebKitGTK on Linux) rather than bundling Chromium. This matters for users downloading over slow or metered mobile connections — common in the regions 900CRM is built for.
+900CRM uses the system WebView. Measure each installer directly before publishing size claims, including the bundled SQLCipher and OpenSSL dependencies.
 
 ---
 
 ## Sync Protocol
 
-Real multi-device sync is not implemented in the current app. The implemented
-piece is the local `sync_changelog` table and the service calls that append
-entries after successful mutations.
+[Folder merge](docs/FOLDER_MERGE.md) compares a versioned snapshot of supported business records by stable ID. A preview binds the transfer bytes and destination state to the current session. Apply checks the preview again in a transaction before committing explicit conflict choices.
+
+The manual workflow runs independently of the local `sync_changelog` and the inactive network sync command. Service calls append local entries after mutations.
 
 The current changelog stores:
 
@@ -454,7 +481,40 @@ At a high level, current local storage includes contacts, organizations, deals,
 activities, notes, tags, custom fields, settings, sync changelog entries, audit
 entries, external-client readiness records, external-client permissions, and
 proposed actions. Schema versioning uses SQLite `PRAGMA user_version`, currently
-version `14`.
+version `17`. Migration 15 seeds the local `activity_due_time` setting with `1`
+when the key is absent. The desktop stores an activity's local calendar date or
+UTC timestamp in the same nullable `activities.due_date` column.
+
+Migration 16 removes legacy mail passwords from settings and history.
+Migration 17 adds transactional [stage observations](docs/DATA_MODEL.md#deal-stage-history).
+Reports read these observations separately from current deal totals.
+
+On launch without a route, the hash router opens Activities on Day.
+`#/` opens Dashboard and `#/activities/list` opens List. Reports, Settings,
+Audit Log and Pending Actions load their code when selected.
+
+Day reads IDs, deadlines, completion flags and timestamps through
+`list_activity_day_schedule`. The client groups the schedule in local time
+and requests full rows through `get_activity_day_rows` for up to three tasks
+in each of five groups. `list_activity_links_for_activities` and
+`get_activity_day_labels` use the same visible IDs. The label query accepts
+at most 15 activity IDs and reads just the fields needed to identify linked
+contacts, organizations and deals. It includes both relationship records and
+older contact and deal fields. If a row disappears or changes group between
+reads, Day offers a retry.
+
+Day loads the full record choices when the user opens **Log to** or Quick Add.
+Other activity views can request them directly. List and Calendar stop paging
+and release their full activity data on exit. These reads use the existing
+schema and workspace access checks.
+
+The Day view calls
+[seller rule services](crates/crm-core/src/services/seller_rules.rs) through
+typed desktop commands. Preview reads the saved choices and linked work in a
+read transaction. Confirmation accepts only the draft identifier and title,
+rechecks eligibility under a write lock, then commits the linked task,
+audit records and change tracking together. These suggestions are independent
+of MCP proposed actions.
 
 ## Public Baseline Docs
 
@@ -526,7 +586,16 @@ See [MCP Readiness Baseline](docs/MCP_READINESS.md) for the current status, non-
 
 ### Why Tauri Instead of Electron?
 
-Electron bundles Chromium (~120 MB) into every installer. Tauri uses the system's built-in WebView, resulting in a ~3 MB binary. For users downloading over slow or metered connections — the primary audience for 900CRM — this difference is significant. Electron also uses 150–300 MB RAM at idle vs. 30–40 MB for Tauri.
+Tauri uses the system WebView instead of bundling a browser engine. Installer size and memory use depend on the platform and build.
+
+On GNU Linux the [desktop executable](apps/desktop/src-tauri/src/main.rs)
+sets the glibc allocation threshold to 256 KiB before Tauri starts.
+Using a fixed [mapping threshold](https://sourceware.org/glibc/manual/latest/html_node/Memory-Allocation-Tunables.html)
+lets the process release large temporary buffers more readily. More
+frequent mappings can cost CPU time. The executable skips the adjustment
+when the launcher supplies a `MALLOC_*` variable or a `glibc.malloc.*`
+setting in `GLIBC_TUNABLES`. It leaves the environment, WebKit helpers
+and other platforms unchanged.
 
 ### Why Not a Web App or PWA?
 
@@ -550,7 +619,10 @@ Rust provides memory safety without a garbage collector, native performance, and
 
 ### Why No Encryption by Default?
 
-Adding encryption (e.g., SQLCipher) requires a key management strategy. For a single-user local app, the question becomes: where does the key live? Storing it on the same disk as the data provides limited security. Proper key management (OS keychain, user-provided passphrase) adds UX complexity that is a barrier for our target users. The recommendation is to use OS-level disk encryption (BitLocker, FileVault, LUKS), which is more effective and already available. Opt-in encryption may be added in a future release.
+First use requires no credentials. Opting into [workspace encryption](docs/WORKSPACE_PROTECTION.md) creates a checked SQLCipher copy and replaces the database. The workspace passphrase is needed on every open. A separate app code verifier lives in the OS credential store. A protected desktop session starts locked and delays opening the core and loading CRM views until unlock.
+
+Backups inherit workspace encryption by default and can use a separate passphrase. Restore migrates a staged copy and preserves the destination's protection. Plain and encrypted databases share the same schema.
+
 
 ---
 

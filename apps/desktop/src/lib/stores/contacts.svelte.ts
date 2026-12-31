@@ -12,7 +12,7 @@ import {
   updateContact,
   deleteContact,
   searchContacts,
-  listContactDuplicateCandidates,
+  listContactDuplicatePage,
   mergeContacts,
   setContactLifecycle,
 } from '$lib/api/contacts';
@@ -34,8 +34,8 @@ import { uiStore } from './ui';
 class ContactStore {
   // ── State ───────────────────────────────────────────────────────────────────
 
-  /** Current page of contacts. */
-  contacts = $state<Contact[]>([]);
+  /** Replace the page on reads and edits. Rows do not need individual proxies. */
+  contacts = $state.raw<Contact[]>([]);
 
   /** Currently selected/viewed contact. */
   selectedContact = $state<Contact | null>(null);
@@ -57,6 +57,11 @@ class ContactStore {
     page: 1,
   });
 
+  listRevision = $state(0);
+  private listRequest = 0;
+  private filterList?: { request: number; completion: Promise<void> };
+  private loadedFilters?: ListContactsParams;
+
   /** Whether a load is in progress. */
   isLoading = $state<boolean>(false);
 
@@ -71,6 +76,10 @@ class ContactStore {
 
   /** Read-only duplicate merge candidates. */
   duplicateCandidates = $state<ContactDuplicateCandidate[]>([]);
+  readonly duplicatePageSize = 50;
+  duplicateOffset = $state(0);
+  duplicateTotal = $state(0);
+  private duplicateRequest = 0;
 
   /** Whether duplicate candidates are being checked. */
   duplicateCandidatesLoading = $state<boolean>(false);
@@ -94,21 +103,46 @@ class ContactStore {
 
   // ── Actions ─────────────────────────────────────────────────────────────────
 
-  /**
-   * Load the contacts list with the current filter/page state.
-   */
+  /** Prevent an in-flight list from applying while the search text changes. */
+  invalidatePendingList(): void {
+    this.listRequest++;
+    this.filterList = undefined;
+    this.isLoading = false;
+  }
+
+  /** A freshly mounted Contacts or Leads route owns its own rollback state. */
+  beginList(): void {
+    this.invalidatePendingList();
+    this.loadedFilters = undefined;
+    this.contacts = [];
+    this.page = 1;
+    this.total = 0;
+  }
+
+  /** Load the contacts list with the current filter/page state. */
   async loadContacts(): Promise<void> {
+    const request = ++this.listRequest;
+    const filters = this.filters;
     this.isLoading = true;
     try {
-      const result = await listContacts(this.filters);
+      const result = await listContacts(filters);
+      // A newer sort or page request can finish before this one.
+      if (request !== this.listRequest) return;
       this.contacts = result.contacts;
+      this.listRevision++;
       this.total = result.total;
       this.page = result.page;
+      this.loadedFilters = { ...filters, page: result.page };
     } catch (err) {
+      if (request !== this.listRequest) return;
+      if (this.loadedFilters) this.filters = { ...this.loadedFilters };
       uiStore.toastError(t('errors.loadNamed', { name: t('entities.contact') }));
       throw err;
     } finally {
-      this.isLoading = false;
+      if (request === this.listRequest) {
+        this.filterList = undefined;
+        this.isLoading = false;
+      }
     }
   }
 
@@ -208,18 +242,31 @@ class ContactStore {
   /**
    * Load read-only duplicate candidates for active contacts.
    */
-  async loadDuplicateCandidates(): Promise<void> {
+  async loadDuplicateCandidates(offset = 0): Promise<void> {
+    const request = ++this.duplicateRequest;
     this.duplicateCandidatesLoading = true;
     this.duplicateCandidatesError = null;
     try {
-      this.duplicateCandidates = await listContactDuplicateCandidates();
+      const page = await listContactDuplicatePage(offset, this.duplicatePageSize);
+      if (request !== this.duplicateRequest) return;
+      if (offset > 0 && offset >= page.total) {
+        // A merge may have removed the current page. Stay near the pair under review.
+        const lastPage = Math.max(0, Math.ceil(page.total / this.duplicatePageSize) - 1);
+        return await this.loadDuplicateCandidates(lastPage * this.duplicatePageSize);
+      }
+      this.duplicateCandidates = page.candidates;
+      this.duplicateOffset = offset;
+      this.duplicateTotal = page.total;
     } catch (err) {
+      if (request !== this.duplicateRequest) return;
       this.duplicateCandidates = [];
+      this.duplicateOffset = 0;
+      this.duplicateTotal = 0;
       this.duplicateCandidatesError = err instanceof Error ? err.message : 'Failed to check duplicates';
       uiStore.toastError(t('errors.loadNamed', { name: t('entities.contact') }));
       throw err;
     } finally {
-      this.duplicateCandidatesLoading = false;
+      if (request === this.duplicateRequest) this.duplicateCandidatesLoading = false;
     }
   }
 
@@ -254,7 +301,7 @@ class ContactStore {
       const contact = await mergeContacts(sourceId, targetId);
       await this.loadContacts();
       try {
-        await this.loadDuplicateCandidates();
+        await this.loadDuplicateCandidates(this.duplicateOffset);
       } catch {
         // loadDuplicateCandidates already records inline state and a toast.
       }
@@ -287,21 +334,27 @@ class ContactStore {
    *
    * @param updates  Partial filter changes
    */
-  async setFilters(updates: Partial<ListContactsParams>): Promise<void> {
-    this.filters = { ...this.filters, ...updates, page: 1 };
-    await this.loadContacts();
+  setFilters(updates: Partial<ListContactsParams>): Promise<void> {
+    const filters = { ...this.filters, ...updates, page: 1 };
+    if (this.filterList?.request === this.listRequest && JSON.stringify(this.filters) === JSON.stringify(filters)) {
+      return this.filterList.completion;
+    }
+    this.filters = filters;
+    const completion = this.loadContacts();
+    this.filterList = { request: this.listRequest, completion };
+    return completion;
   }
 
   /** Go to the next page. */
   async nextPage(): Promise<void> {
-    if (!this.hasNextPage) return;
+    if (this.isLoading || !this.hasNextPage) return;
     this.filters = { ...this.filters, page: this.page + 1 };
     await this.loadContacts();
   }
 
   /** Go to the previous page. */
   async prevPage(): Promise<void> {
-    if (!this.hasPrevPage) return;
+    if (this.isLoading || !this.hasPrevPage) return;
     this.filters = { ...this.filters, page: this.page - 1 };
     await this.loadContacts();
   }

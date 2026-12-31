@@ -19,6 +19,10 @@ use crate::{
 
 use super::{record_audit_json, CrmCore, CrmResult};
 
+#[cfg(test)]
+#[path = "import_rollback_tests.rs"]
+mod tests;
+
 const CUSTOM_FIELD_ROLLBACK_PREFIX: &str = "custom_field:";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -110,6 +114,90 @@ pub enum ImportRollbackAction {
 }
 
 impl ImportRollbackAction {
+    fn location(&self) -> (&'static str, &str, u32) {
+        match self {
+            Self::Contact {
+                entity_id,
+                row_number,
+                ..
+            } => ("contact", entity_id, *row_number),
+            Self::Deal {
+                entity_id,
+                row_number,
+                ..
+            } => ("deal", entity_id, *row_number),
+            Self::Organization {
+                entity_id,
+                row_number,
+                ..
+            } => ("organization", entity_id, *row_number),
+            Self::Activity {
+                entity_id,
+                row_number,
+                ..
+            } => ("activity", entity_id, *row_number),
+            Self::Note {
+                entity_id,
+                row_number,
+                ..
+            } => ("note", entity_id, *row_number),
+            Self::TagDefinition {
+                entity_id,
+                row_number,
+                ..
+            } => ("tag", entity_id, *row_number),
+            Self::CustomFieldDefinition {
+                entity_id,
+                row_number,
+                ..
+            } => ("custom_field_definition", entity_id, *row_number),
+            Self::TagLink {
+                entity_id,
+                row_number,
+                ..
+            } => ("tag_link", entity_id, *row_number),
+        }
+    }
+
+    fn extend(&mut self, next: &Self) -> bool {
+        // The entity's first action retains its original state and operation.
+        // Only a merge whose starting snapshot matches that action's end can
+        // extend the undo. A gap may contain a change outside this import.
+        macro_rules! extend_merge {
+            ($entity:ident) => {
+                if let (
+                    Self::$entity {
+                        changed_fields,
+                        post_import,
+                        ..
+                    },
+                    Self::$entity {
+                        operation: ImportRollbackOperation::Merged,
+                        before_import: Some(next_before),
+                        post_import: next_post,
+                        changed_fields: next_fields,
+                        ..
+                    },
+                ) = (&mut *self, next)
+                {
+                    if post_import != next_before {
+                        return false;
+                    }
+                    *post_import = next_post.clone();
+                    changed_fields.extend(next_fields.iter().cloned());
+                    changed_fields.sort_unstable();
+                    changed_fields.dedup();
+                    return true;
+                }
+            };
+        }
+
+        extend_merge!(Contact);
+        extend_merge!(Deal);
+        extend_merge!(Organization);
+        false
+    }
+
     pub(crate) fn created_contact(
         row_number: usize,
         contact: &Contact,
@@ -335,6 +423,12 @@ pub enum ImportRollbackOperation {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct ImportOwnership {
+    owner: Option<String>,
+    lifecycle: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContactImportRollbackSnapshot {
     pub contact_type: String,
     pub first_name: String,
@@ -349,6 +443,9 @@ pub struct ContactImportRollbackSnapshot {
     pub organization_id: Option<String>,
     pub notes: String,
     pub updated_at: String,
+    // Absent in older rollback plans. Present even when a new record has no owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ownership: Option<ImportOwnership>,
     #[serde(default)]
     pub custom_fields: BTreeMap<String, String>,
 }
@@ -375,8 +472,19 @@ impl ContactImportRollbackSnapshot {
             organization_id: contact.organization_id.clone(),
             notes: contact.notes.clone(),
             updated_at: contact.updated_at.clone(),
+            ownership: Some(ImportOwnership {
+                owner: contact.owner.clone(),
+                lifecycle: Some(contact.lifecycle.clone()),
+            }),
             custom_fields,
         }
+    }
+
+    fn matches_snapshot(mut self, expected: &Self) -> bool {
+        if expected.ownership.is_none() {
+            self.ownership = None;
+        }
+        self == *expected
     }
 }
 
@@ -392,6 +500,9 @@ pub struct DealImportRollbackSnapshot {
     pub organization_id: Option<String>,
     pub notes: String,
     pub updated_at: String,
+    // Absent in older rollback plans. Present even when a new record has no owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ownership: Option<ImportOwnership>,
     #[serde(default)]
     pub custom_fields: BTreeMap<String, String>,
 }
@@ -415,8 +526,19 @@ impl DealImportRollbackSnapshot {
             organization_id: deal.organization_id.clone(),
             notes: deal.notes.clone(),
             updated_at: deal.updated_at.clone(),
+            ownership: Some(ImportOwnership {
+                owner: deal.owner.clone(),
+                lifecycle: None,
+            }),
             custom_fields,
         }
+    }
+
+    fn matches_snapshot(mut self, expected: &Self) -> bool {
+        if expected.ownership.is_none() {
+            self.ownership = None;
+        }
+        self == *expected
     }
 }
 
@@ -471,6 +593,9 @@ pub struct OrganizationImportRollbackSnapshot {
     pub source: Option<String>,
     pub description: Option<String>,
     pub updated_at: String,
+    // Absent in older rollback plans. Present even when a new record has no owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ownership: Option<ImportOwnership>,
     #[serde(default)]
     pub custom_fields: BTreeMap<String, String>,
 }
@@ -500,8 +625,19 @@ impl OrganizationImportRollbackSnapshot {
             source: organization.source.clone(),
             description: organization.description.clone(),
             updated_at: organization.updated_at.clone(),
+            ownership: Some(ImportOwnership {
+                owner: organization.owner.clone(),
+                lifecycle: None,
+            }),
             custom_fields,
         }
+    }
+
+    fn matches_snapshot(mut self, expected: &Self) -> bool {
+        if expected.ownership.is_none() {
+            self.ownership = None;
+        }
+        self == *expected
     }
 }
 
@@ -652,6 +788,34 @@ pub struct ImportRollbackRowError {
     pub message: String,
 }
 
+struct RollbackGroup {
+    action: ImportRollbackAction,
+    rows: Vec<u32>,
+    continuous: bool,
+}
+
+fn group_rollback_actions(actions: &[ImportRollbackAction]) -> Vec<RollbackGroup> {
+    let mut groups: Vec<RollbackGroup> = Vec::new();
+    let mut mergeable = BTreeMap::<_, usize>::new();
+    for action in actions {
+        let (kind, id, row) = action.location();
+        if matches!(kind, "contact" | "deal" | "organization") {
+            let index = *mergeable.entry((kind, id)).or_insert(groups.len());
+            if let Some(group) = groups.get_mut(index) {
+                group.rows.push(row);
+                group.continuous &= group.action.extend(action);
+                continue;
+            }
+        }
+        groups.push(RollbackGroup {
+            action: action.clone(),
+            rows: vec![row],
+            continuous: true,
+        });
+    }
+    groups
+}
+
 impl CrmCore {
     pub fn rollback_completed_import(
         &mut self,
@@ -659,181 +823,213 @@ impl CrmCore {
     ) -> CrmResult<ImportRollbackResult> {
         let mut result = ImportRollbackResult::new(plan.token.clone());
 
-        for action in &plan.actions {
-            match action {
-                ImportRollbackAction::Contact {
-                    row_number,
-                    entity_id,
-                    operation,
-                    changed_fields,
-                    before_import,
-                    post_import,
-                } => match operation {
-                    ImportRollbackOperation::Created => self.rollback_created_contact(
-                        *row_number,
-                        entity_id,
-                        post_import,
-                        &mut result,
-                    ),
-                    ImportRollbackOperation::Merged => self.rollback_merged_contact(
-                        *row_number,
-                        entity_id,
-                        changed_fields,
-                        before_import.as_ref(),
-                        post_import,
-                        &mut result,
-                    ),
-                },
-                ImportRollbackAction::Deal {
-                    row_number,
-                    entity_id,
-                    operation,
-                    changed_fields,
-                    before_import,
-                    post_import,
-                } => match operation {
-                    ImportRollbackOperation::Created => {
-                        self.rollback_created_deal(*row_number, entity_id, post_import, &mut result)
+        for group in group_rollback_actions(&plan.actions) {
+            let (kind, id, _) = group.action.location();
+            if !group.continuous {
+                for row in group.rows {
+                    record_conflict(&mut result, kind, id, row);
+                }
+                continue;
+            }
+
+            let mut outcome = ImportRollbackResult::new(String::new());
+            let transaction = self.with_import_transaction(|core| {
+                core.rollback_action(&group.action, &mut outcome);
+                if let Some(error) = outcome.errors.first().filter(|_| outcome.skipped == 0) {
+                    return Err(CrmError::Database(error.message.clone()));
+                }
+                Ok(())
+            });
+
+            if let Err(error) = transaction {
+                if outcome.rolled_back > 0 || outcome.errors.is_empty() {
+                    for row in group.rows {
+                        result.record_error(kind, id, row, "rollback_failed", error.to_string());
                     }
-                    ImportRollbackOperation::Merged => self.rollback_merged_deal(
-                        *row_number,
-                        entity_id,
-                        changed_fields,
-                        before_import.as_ref(),
-                        post_import,
-                        &mut result,
-                    ),
-                },
-                ImportRollbackAction::Activity {
-                    row_number,
-                    entity_id,
-                    operation,
-                    post_import,
-                    ..
-                } => match operation {
-                    ImportRollbackOperation::Created => self.rollback_created_activity(
-                        *row_number,
-                        entity_id,
-                        post_import,
-                        &mut result,
-                    ),
-                    ImportRollbackOperation::Merged => result.record_error(
-                        "activity",
-                        entity_id,
-                        *row_number,
-                        "invalid_plan",
-                        "activity merge rollback is not supported".to_string(),
-                    ),
-                },
-                ImportRollbackAction::Organization {
-                    row_number,
-                    entity_id,
-                    operation,
-                    changed_fields,
-                    before_import,
-                    post_import,
-                } => match operation {
-                    ImportRollbackOperation::Created => self.rollback_created_organization(
-                        *row_number,
-                        entity_id,
-                        post_import,
-                        &mut result,
-                    ),
-                    ImportRollbackOperation::Merged => self.rollback_merged_organization(
-                        *row_number,
-                        entity_id,
-                        changed_fields,
-                        before_import.as_ref(),
-                        post_import,
-                        &mut result,
-                    ),
-                },
-                ImportRollbackAction::Note {
-                    row_number,
-                    entity_id,
-                    operation,
-                    post_import,
-                    ..
-                } => match operation {
-                    ImportRollbackOperation::Created => {
-                        self.rollback_created_note(*row_number, entity_id, post_import, &mut result)
-                    }
-                    ImportRollbackOperation::Merged => result.record_error(
-                        "note",
-                        entity_id,
-                        *row_number,
-                        "invalid_plan",
-                        "note merge rollback is not supported".to_string(),
-                    ),
-                },
-                ImportRollbackAction::TagDefinition {
-                    row_number,
-                    entity_id,
-                    operation,
-                    post_import,
-                    ..
-                } => match operation {
-                    ImportRollbackOperation::Created => self.rollback_created_tag_definition(
-                        *row_number,
-                        entity_id,
-                        post_import,
-                        &mut result,
-                    ),
-                    ImportRollbackOperation::Merged => result.record_error(
-                        "tag",
-                        entity_id,
-                        *row_number,
-                        "invalid_plan",
-                        "tag definition merge rollback is not supported".to_string(),
-                    ),
-                },
-                ImportRollbackAction::CustomFieldDefinition {
-                    row_number,
-                    entity_id,
-                    operation,
-                    post_import,
-                    ..
-                } => match operation {
-                    ImportRollbackOperation::Created => self
-                        .rollback_created_custom_field_definition(
-                            *row_number,
-                            entity_id,
-                            post_import,
-                            &mut result,
-                        ),
-                    ImportRollbackOperation::Merged => result.record_error(
-                        "custom_field_definition",
-                        entity_id,
-                        *row_number,
-                        "invalid_plan",
-                        "custom field definition merge rollback is not supported".to_string(),
-                    ),
-                },
-                ImportRollbackAction::TagLink {
-                    row_number,
-                    entity_id,
-                    operation,
-                    post_import,
-                    ..
-                } => match operation {
-                    ImportRollbackOperation::Created => self.rollback_created_tag_link(
-                        *row_number,
-                        entity_id,
-                        post_import,
-                        &mut result,
-                    ),
-                    ImportRollbackOperation::Merged => result.record_error(
-                        "tag_link",
-                        entity_id,
-                        *row_number,
-                        "invalid_plan",
-                        "tag link merge rollback is not supported".to_string(),
-                    ),
-                },
+                    continue;
+                }
+            }
+            if outcome.rolled_back > 0 {
+                result.rolled_back += group.rows.len() as u32;
+            } else if let Some(error) = outcome.errors.into_iter().next() {
+                if outcome.skipped > 0 {
+                    result.skipped += group.rows.len() as u32;
+                }
+                for row_number in group.rows {
+                    result.errors.push(ImportRollbackRowError {
+                        row_number,
+                        ..error.clone()
+                    });
+                }
             }
         }
 
         Ok(result)
+    }
+
+    fn rollback_action(
+        &mut self,
+        action: &ImportRollbackAction,
+        result: &mut ImportRollbackResult,
+    ) {
+        match action {
+            ImportRollbackAction::Contact {
+                row_number,
+                entity_id,
+                operation,
+                changed_fields,
+                before_import,
+                post_import,
+            } => match operation {
+                ImportRollbackOperation::Created => {
+                    self.rollback_created_contact(*row_number, entity_id, post_import, result)
+                }
+                ImportRollbackOperation::Merged => self.rollback_merged_contact(
+                    *row_number,
+                    entity_id,
+                    changed_fields,
+                    before_import.as_ref(),
+                    post_import,
+                    result,
+                ),
+            },
+            ImportRollbackAction::Deal {
+                row_number,
+                entity_id,
+                operation,
+                changed_fields,
+                before_import,
+                post_import,
+            } => match operation {
+                ImportRollbackOperation::Created => {
+                    self.rollback_created_deal(*row_number, entity_id, post_import, result)
+                }
+                ImportRollbackOperation::Merged => self.rollback_merged_deal(
+                    *row_number,
+                    entity_id,
+                    changed_fields,
+                    before_import.as_ref(),
+                    post_import,
+                    result,
+                ),
+            },
+            ImportRollbackAction::Activity {
+                row_number,
+                entity_id,
+                operation,
+                post_import,
+                ..
+            } => match operation {
+                ImportRollbackOperation::Created => {
+                    self.rollback_created_activity(*row_number, entity_id, post_import, result)
+                }
+                ImportRollbackOperation::Merged => result.record_error(
+                    "activity",
+                    entity_id,
+                    *row_number,
+                    "invalid_plan",
+                    "activity merge rollback is not supported".to_string(),
+                ),
+            },
+            ImportRollbackAction::Organization {
+                row_number,
+                entity_id,
+                operation,
+                changed_fields,
+                before_import,
+                post_import,
+            } => match operation {
+                ImportRollbackOperation::Created => {
+                    self.rollback_created_organization(*row_number, entity_id, post_import, result)
+                }
+                ImportRollbackOperation::Merged => self.rollback_merged_organization(
+                    *row_number,
+                    entity_id,
+                    changed_fields,
+                    before_import.as_ref(),
+                    post_import,
+                    result,
+                ),
+            },
+            ImportRollbackAction::Note {
+                row_number,
+                entity_id,
+                operation,
+                post_import,
+                ..
+            } => match operation {
+                ImportRollbackOperation::Created => {
+                    self.rollback_created_note(*row_number, entity_id, post_import, result)
+                }
+                ImportRollbackOperation::Merged => result.record_error(
+                    "note",
+                    entity_id,
+                    *row_number,
+                    "invalid_plan",
+                    "note merge rollback is not supported".to_string(),
+                ),
+            },
+            ImportRollbackAction::TagDefinition {
+                row_number,
+                entity_id,
+                operation,
+                post_import,
+                ..
+            } => match operation {
+                ImportRollbackOperation::Created => self.rollback_created_tag_definition(
+                    *row_number,
+                    entity_id,
+                    post_import,
+                    result,
+                ),
+                ImportRollbackOperation::Merged => result.record_error(
+                    "tag",
+                    entity_id,
+                    *row_number,
+                    "invalid_plan",
+                    "tag definition merge rollback is not supported".to_string(),
+                ),
+            },
+            ImportRollbackAction::CustomFieldDefinition {
+                row_number,
+                entity_id,
+                operation,
+                post_import,
+                ..
+            } => match operation {
+                ImportRollbackOperation::Created => self.rollback_created_custom_field_definition(
+                    *row_number,
+                    entity_id,
+                    post_import,
+                    result,
+                ),
+                ImportRollbackOperation::Merged => result.record_error(
+                    "custom_field_definition",
+                    entity_id,
+                    *row_number,
+                    "invalid_plan",
+                    "custom field definition merge rollback is not supported".to_string(),
+                ),
+            },
+            ImportRollbackAction::TagLink {
+                row_number,
+                entity_id,
+                operation,
+                post_import,
+                ..
+            } => match operation {
+                ImportRollbackOperation::Created => {
+                    self.rollback_created_tag_link(*row_number, entity_id, post_import, result)
+                }
+                ImportRollbackOperation::Merged => result.record_error(
+                    "tag_link",
+                    entity_id,
+                    *row_number,
+                    "invalid_plan",
+                    "tag link merge rollback is not supported".to_string(),
+                ),
+            },
+        }
     }
 
     fn rollback_created_contact(
@@ -854,8 +1050,11 @@ impl CrmCore {
             return;
         };
 
-        if current_snapshot != *post_import {
+        if !current_snapshot.matches_snapshot(post_import) {
             record_conflict(result, "contact", entity_id, row_number);
+            return;
+        }
+        if !self.can_remove_imported_record("contact", entity_id, row_number, result) {
             return;
         }
 
@@ -907,7 +1106,7 @@ impl CrmCore {
             return;
         };
 
-        if current_snapshot != *post_import {
+        if !current_snapshot.matches_snapshot(post_import) {
             record_conflict(result, "contact", entity_id, row_number);
             return;
         }
@@ -968,8 +1167,11 @@ impl CrmCore {
             return;
         };
 
-        if current_snapshot != *post_import {
+        if !current_snapshot.matches_snapshot(post_import) {
             record_conflict(result, "deal", entity_id, row_number);
+            return;
+        }
+        if !self.can_remove_imported_record("deal", entity_id, row_number, result) {
             return;
         }
 
@@ -1020,7 +1222,7 @@ impl CrmCore {
             return;
         };
 
-        if current_snapshot != *post_import {
+        if !current_snapshot.matches_snapshot(post_import) {
             record_conflict(result, "deal", entity_id, row_number);
             return;
         }
@@ -1092,6 +1294,9 @@ impl CrmCore {
             record_conflict(result, "activity", entity_id, row_number);
             return;
         }
+        if !self.can_remove_imported_record("activity", entity_id, row_number, result) {
+            return;
+        }
 
         match self.delete_activity(entity_id) {
             Ok(()) => match self.delete_custom_field_values_for_rollback("activity", entity_id) {
@@ -1135,8 +1340,11 @@ impl CrmCore {
             return;
         };
 
-        if current_snapshot != *post_import {
+        if !current_snapshot.matches_snapshot(post_import) {
             record_conflict(result, "organization", entity_id, row_number);
+            return;
+        }
+        if !self.can_remove_imported_record("organization", entity_id, row_number, result) {
             return;
         }
 
@@ -1162,6 +1370,63 @@ impl CrmCore {
                 "rollback_failed",
                 err.to_string(),
             ),
+        }
+    }
+
+    fn can_remove_imported_record(
+        &self,
+        kind: &str,
+        id: &str,
+        row: u32,
+        result: &mut ImportRollbackResult,
+    ) -> bool {
+        // Relations can be edited without changing the imported record's timestamp.
+        // An imported activity may already carry its two direct legacy links.
+        let has_related_records = self.db.conn.query_row(
+            r#"
+            SELECT EXISTS (SELECT 1 FROM notes
+                           WHERE entity_type = ?1 AND entity_id = ?2 AND deleted_at IS NULL)
+                OR EXISTS (SELECT 1 FROM entity_links
+                           WHERE entity_type = ?1 AND entity_id = ?2 AND deleted_at IS NULL)
+                OR EXISTS (SELECT 1 FROM tag_links
+                           WHERE entity_type = ?1 AND entity_id = ?2 AND deleted_at IS NULL)
+                OR EXISTS (SELECT 1 FROM activity_links AS link JOIN activities AS activity
+                             ON activity.id = link.activity_id
+                           WHERE link.deleted_at IS NULL AND activity.deleted_at IS NULL AND (
+                               (link.entity_type = ?1 AND link.entity_id = ?2)
+                            OR (?1 = 'activity' AND link.activity_id = ?2
+                                AND NOT (link.entity_type = 'contact' AND link.entity_id IS activity.contact_id)
+                                AND NOT (link.entity_type = 'deal' AND link.entity_id IS activity.deal_id))))
+                OR EXISTS (SELECT 1 FROM activities WHERE deleted_at IS NULL
+                           AND ((?1 = 'contact' AND contact_id = ?2) OR (?1 = 'deal' AND deal_id = ?2)))
+                OR EXISTS (SELECT 1 FROM deal_contacts AS link JOIN deals AS deal ON deal.id = link.deal_id
+                           WHERE link.deleted_at IS NULL AND deal.deleted_at IS NULL
+                           AND ((?1 = 'contact' AND link.contact_id = ?2) OR (?1 = 'deal' AND deal.id = ?2)))
+                OR EXISTS (SELECT 1 FROM deals WHERE deleted_at IS NULL
+                           AND ((?1 = 'contact' AND contact_id = ?2) OR (?1 = 'organization' AND organization_id = ?2)))
+                OR (?1 IN ('organization', 'contact') AND EXISTS (SELECT 1 FROM contacts
+                    WHERE deleted_at IS NULL AND (organization_id = ?2 OR org_id = ?2)
+                      AND (?1 = 'organization' OR id <> ?2)))
+            "#,
+            rusqlite::params![kind, id],
+            |record| record.get::<_, bool>(0),
+        );
+        match has_related_records {
+            Ok(false) => true,
+            Ok(true) => {
+                result.record_skipped(
+                    kind,
+                    id,
+                    row,
+                    "conflict",
+                    "created record now has active related data".to_string(),
+                );
+                false
+            }
+            Err(error) => {
+                result.record_error(kind, id, row, "read_failed", error.to_string());
+                false
+            }
         }
     }
 
@@ -1343,21 +1608,20 @@ impl CrmCore {
     ) -> CrmResult<bool> {
         let target_link = post_import.target_link();
         let device_id = self.device_id.clone();
-        let tx = self.db.conn.unchecked_transaction()?;
-        let changed = storage::tags::soft_delete_exact_target_tag_link(&tx, &target_link)?;
+        let conn = &self.db.conn;
+        let changed = storage::tags::soft_delete_exact_target_tag_link(conn, &target_link)?;
         if !changed {
-            tx.commit()?;
             return Ok(false);
         }
 
         storage::tags::delete_legacy_tag_link(
-            &tx,
+            conn,
             &post_import.entity_type,
             &post_import.entity_id,
             &post_import.tag_id,
         )?;
         storage::sync::record_change(
-            &tx,
+            conn,
             &post_import.entity_type,
             &post_import.entity_id,
             "tags",
@@ -1366,7 +1630,7 @@ impl CrmCore {
             &device_id,
         )?;
         record_audit_json(
-            &tx,
+            conn,
             ACTOR_DESKTOP_APP,
             "remove_tag",
             Some(post_import.entity_type.as_str()),
@@ -1375,7 +1639,6 @@ impl CrmCore {
             Option::<&TagLinkImportRollbackSnapshot>::None,
             &device_id,
         )?;
-        tx.commit()?;
         Ok(true)
     }
 
@@ -1403,7 +1666,7 @@ impl CrmCore {
             return;
         };
 
-        if current_snapshot != *post_import {
+        if !current_snapshot.matches_snapshot(post_import) {
             record_conflict(result, "organization", entity_id, row_number);
             return;
         }

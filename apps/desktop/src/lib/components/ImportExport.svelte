@@ -4,6 +4,10 @@
    */
 
   import { t } from '$lib/i18n';
+  import { confirmAction } from '$lib/utils/confirmAction';
+  import { keyboardOverlayFocus } from '$lib/utils/keyboardOverlayFocus';
+  import { isTauri } from '@tauri-apps/api/core';
+  import { pickLocalFile } from '$lib/api/localFile';
   import { parseCSV, applyMapping } from '$lib/utils/csv';
   import type { ParseCSVResult, ColumnMapping } from '$lib/utils/csv';
   import { restoreLocalBackupToAppData, validateLocalBackup } from '$lib/api/backup';
@@ -77,7 +81,7 @@
   let csvText = $state('');
   let parseResult = $state<ParseCSVResult | null>(null);
   let jsonPreview = $state<JsonImportPreview | null>(null);
-  let selectedImportPath = $state<string | null>(null);
+  let selectedImportGrant = $state<string | null>(null);
   let selectedImportLabel = $state<string | null>(null);
   let fileSource = $state<FileSource | null>(null);
   let isImporting = $state(false);
@@ -91,6 +95,9 @@
   let preflightReport = $state<ImportPreflightReport | null>(null);
   let importSummary = $state<ImportResult | null>(null);
   let importBackupPath = $state<string | null>(null);
+  let importBackupGrant = $state<string | null>(null);
+  let importRestoreSucceeded = $state(false);
+  let importRefreshError = $state<string | null>(null);
   let mergeDuplicateImportRows = $state(false);
   let isRestoringImportBackup = $state(false);
   let importRestoreMessage = $state<string | null>(null);
@@ -100,6 +107,7 @@
   let importRollbackError = $state<string | null>(null);
   let importRollbackResult = $state<ImportRollbackResult | null>(null);
   let importRollbackCompleted = $state(false);
+  let importReviewRevision = 0;
   let importCustomFieldDefinitions = $state<{
     contacts: CustomFieldDefinition[];
     deals: CustomFieldDefinition[];
@@ -133,11 +141,6 @@
   let exportEntity = $state<ExportEntity>('contacts');
   let exportFormat = $state<ExportFormat>('csv');
   let isExporting = $state(false);
-
-  const importDialogMetadata: Record<ImportFormat, { extension: string; filterName: string }> = {
-    csv: { extension: 'csv', filterName: 'CSV' },
-    json: { extension: 'json', filterName: 'JSON' },
-  };
 
   const exportDialogMetadata: Record<ExportFormat, { defaultExtension: string; filterName: string }> = {
     csv: { defaultExtension: 'csv', filterName: 'CSV' },
@@ -194,7 +197,7 @@
     isJsonImport ? jsonPreviewRows.map((row) => row.values) : previewRows,
   );
   const mappedPreviewRows = $derived(applyMapping(sourcePreviewRows, columnMapping));
-  const canUseMappedCommands = $derived(Boolean(showMappingWizard && fileSource === 'desktop' && selectedImportPath));
+  const canUseMappedCommands = $derived(Boolean(showMappingWizard && fileSource === 'desktop' && selectedImportGrant));
   const fallbackImportBlocked = $derived(showMappingWizard && isCsvImport && fileSource === 'browser');
   const duplicateWarnings = $derived(preflightReport?.warnings ?? []);
   const canAutoMergeDuplicates = $derived(
@@ -202,6 +205,11 @@
   );
   const importRollbackPlan = $derived(importSummary?.rollback_plan ?? null);
   const importRollbackActionCount = $derived(importRollbackPlan?.actions.length ?? 0);
+  const isImportReview = $derived(open && activeTab === 'import' && importStep === 'summary');
+
+  $effect(() => {
+    if (isImportReview) return () => { importReviewRevision += 1; };
+  });
 
   async function ensureImportCustomFields(entity: ImportEntity): Promise<CustomFieldDefinition[]> {
     if (
@@ -240,29 +248,21 @@
 
   async function handleFilePick() {
     try {
-      const { open: openDialog } = await import('@tauri-apps/plugin-dialog');
-      const dialogMetadata = importDialogMetadata[importFormat];
-      const selected = await openDialog({
-        filters: [{ name: dialogMetadata.filterName, extensions: [dialogMetadata.extension] }],
-        multiple: false,
-      });
-
-      if (typeof selected !== 'string') {
-        return;
-      }
+      const selected = await pickLocalFile('import', { suggested_name: `import.${importFormat}` });
+      if (!selected) return;
 
       const customFields = await ensureImportCustomFields(importEntity);
 
       if (isJsonImport) {
-        await loadSelectedJson(selected, selected, customFields);
+        await loadSelectedJson(selected.display_path, selected.grant_id, customFields);
         return;
       }
 
       const { invoke } = await import('@tauri-apps/api/core');
-      const text = await invoke<string>('read_import_text', { file_path: selected });
-      loadSelectedCsv(text, selected, selected, 'desktop', customFields);
+      const text = await invoke<string>('read_import_text', { grant_id: selected.grant_id });
+      loadSelectedCsv(text, selected.display_path, selected.grant_id, 'desktop', customFields);
     } catch {
-      if (isCsvImport) {
+      if (isCsvImport && !isTauri()) {
         document.getElementById('csv-file-input')?.click();
       } else {
         uiStore.toastError(t('import.failed'));
@@ -284,7 +284,7 @@
     reader.onload = async (ev) => {
       const text = (ev.target?.result as string) ?? '';
       const customFields = await ensureImportCustomFields(importEntity);
-      loadSelectedCsv(text, file.name, file.name, 'browser', customFields);
+      loadSelectedCsv(text, file.name, null, 'browser', customFields);
     };
     reader.readAsText(file);
   }
@@ -308,7 +308,7 @@
   ) {
     csvText = text;
     selectedImportLabel = label;
-    selectedImportPath = path;
+    selectedImportGrant = path;
     fileSource = source;
     isPreviewing = false;
     parseResult = parseCSV(csvText);
@@ -316,6 +316,8 @@
     preflightReport = null;
     importSummary = null;
     importBackupPath = null;
+    importBackupGrant = null;
+    importRestoreSucceeded = false;
     mergeDuplicateImportRows = false;
     importRestoreMessage = null;
     importRestoreError = null;
@@ -338,15 +340,16 @@
     parseResult = null;
     jsonPreview = null;
     selectedImportLabel = label;
-    selectedImportPath = path;
+    selectedImportGrant = path;
     fileSource = 'desktop';
     isPreviewing = true;
     preflightReport = null;
     importSummary = null;
     importBackupPath = null;
+    importBackupGrant = null;
+    importRestoreSucceeded = false;
     importRestoreMessage = null;
     importRestoreError = null;
-    isRollingBackImportRows = false;
     importRollbackMessage = null;
     importRollbackError = null;
     importRollbackResult = null;
@@ -362,7 +365,7 @@
       }
       importStep = 'preview';
     } catch {
-      selectedImportPath = null;
+      selectedImportGrant = null;
       validationErrors = [t('import.previewFailed')];
       uiStore.toastError(t('import.previewFailed'));
     } finally {
@@ -374,7 +377,7 @@
     csvText = '';
     parseResult = null;
     jsonPreview = null;
-    selectedImportPath = null;
+    selectedImportGrant = null;
     selectedImportLabel = null;
     fileSource = null;
     isImporting = false;
@@ -386,6 +389,8 @@
     preflightReport = null;
     importSummary = null;
     importBackupPath = null;
+    importBackupGrant = null;
+    importRestoreSucceeded = false;
     importRestoreMessage = null;
     importRestoreError = null;
 
@@ -404,6 +409,8 @@
     preflightReport = null;
     importSummary = null;
     importBackupPath = null;
+    importBackupGrant = null;
+    importRestoreSucceeded = false;
     importRestoreMessage = null;
     importRestoreError = null;
     importRollbackMessage = null;
@@ -439,23 +446,30 @@
   }
 
   async function handleLegacyImport() {
-    if (!selectedImportPath) {
+    if (!selectedImportGrant) {
       uiStore.toastError(t('import.chooseFile'));
       return;
     }
 
     isImporting = true;
     try {
-      const result = await importCsv(importEntity, selectedImportPath);
+      const result = await importCsv(importEntity, selectedImportGrant);
       applyImportResult(result);
+      importStep = 'summary';
+      await refreshAfterImport();
 
-      if (result.import.skipped > 0) {
+      if (result.import.errors.length > 0) {
+        uiStore.toastWarning(t('import.partialResult', {
+          created: result.import.created,
+          merged: result.import.merged ?? 0,
+          skipped: result.import.skipped,
+          errors: result.import.errors.length,
+        }));
+      } else if (result.import.skipped > 0) {
         uiStore.toastWarning(`${t('import.success')} (${result.import.created} created, ${result.import.skipped} skipped)`);
       } else {
         uiStore.toastSuccess(`${t('import.success')} (${result.import.created})`);
       }
-
-      close();
     } catch {
       uiStore.toastError(t('import.failed'));
     } finally {
@@ -468,7 +482,7 @@
       return;
     }
 
-    if (!canUseMappedCommands || !selectedImportPath) {
+    if (!canUseMappedCommands || !selectedImportGrant) {
       validationErrors = [t('import.desktopPickerRequired')];
       return;
     }
@@ -476,7 +490,7 @@
     isPreflighting = true;
     validationErrors = [];
     try {
-      preflightReport = await runMappedPreflight(mappedEntity, selectedImportPath);
+      preflightReport = await runMappedPreflight(mappedEntity, selectedImportGrant);
       importStep = preflightReport.duplicate_warning_count > 0 ? 'duplicates' : 'confirm';
     } catch {
       validationErrors = [t('import.preflightFailed')];
@@ -490,7 +504,7 @@
       return;
     }
 
-    if (!canUseMappedCommands || !selectedImportPath) {
+    if (!canUseMappedCommands || !selectedImportGrant) {
       validationErrors = [t('import.desktopPickerRequired')];
       return;
     }
@@ -498,9 +512,19 @@
     isImporting = true;
     validationErrors = [];
     try {
-      applyImportResult(await runMappedImport(mappedEntity, selectedImportPath));
+      applyImportResult(await runMappedImport(mappedEntity, selectedImportGrant));
       importStep = 'summary';
-      uiStore.toastSuccess(t('import.success'));
+      await refreshAfterImport();
+      if (importSummary?.errors.length) {
+        uiStore.toastWarning(t('import.partialResult', {
+          created: importSummary.created,
+          merged: importSummary.merged ?? 0,
+          skipped: importSummary.skipped,
+          errors: importSummary.errors.length,
+        }));
+      } else {
+        uiStore.toastSuccess(t('import.success'));
+      }
     } catch {
       validationErrors = [t('import.failed')];
     } finally {
@@ -678,12 +702,33 @@
   function applyImportResult(result: ImportWithBackupResult) {
     importSummary = result.import;
     importBackupPath = result.backup.backup_dir;
+    importBackupGrant = result.backup_grant_id;
+    importRestoreSucceeded = false;
+    importRefreshError = null;
     importRestoreMessage = null;
     importRestoreError = null;
     importRollbackMessage = null;
     importRollbackError = null;
     importRollbackResult = null;
     importRollbackCompleted = false;
+  }
+
+  async function refreshAfterImport(operation: 'import' | 'rollback' = 'import') {
+    importRefreshError = null;
+    try {
+      await reloadWorkspaceAfterDataReplace();
+    } catch (err) {
+      const detail = err instanceof Error && err.message.trim()
+        ? err.message
+        : typeof err === 'string' && err.trim()
+          ? err
+          : 'workspace reload failed';
+      const messageKey = operation === 'rollback'
+        ? 'import.rollbackRefreshFailed'
+        : 'import.refreshFailed';
+      importRefreshError = t(messageKey, { detail });
+      uiStore.toastWarning(importRefreshError);
+    }
   }
 
   function backupActionErrorMessage(err: unknown): string {
@@ -711,26 +756,30 @@
   }
 
   async function rollbackImportRows() {
-    if (!importRollbackPlan || importRollbackCompleted) {
+    const plan = importRollbackPlan;
+    if (!isImportReview || !plan || importRollbackCompleted || isRollingBackImportRows || isRestoringImportBackup) {
       return;
     }
 
-    const confirmed = window.confirm(t('import.rowRollbackConfirm'));
-    if (!confirmed) {
-      importRollbackMessage = t('import.rowRollbackCancelled');
-      importRollbackError = null;
-      return;
-    }
-
+    const revision = importReviewRevision;
     isRollingBackImportRows = true;
-    importRollbackMessage = null;
-    importRollbackError = null;
-    importRollbackResult = null;
 
     try {
-      const result = await rollbackCompletedImport(importRollbackPlan);
+      const confirmed = await confirmAction(t('import.rowRollbackConfirm'));
+      if (!isImportReview || revision !== importReviewRevision || importRollbackPlan !== plan || importRollbackCompleted) return;
+      if (!confirmed) {
+        importRollbackMessage = t('import.rowRollbackCancelled');
+        importRollbackError = null;
+        return;
+      }
+
+      importRollbackMessage = null;
+      importRollbackError = null;
+      importRollbackResult = null;
+      const result = await rollbackCompletedImport(plan);
       importRollbackResult = result;
       importRollbackCompleted = true;
+      await refreshAfterImport('rollback');
       const message = t('import.rowRollbackComplete', {
         rolledBack: result.rolled_back,
         skipped: result.skipped,
@@ -747,31 +796,50 @@
   }
 
   async function restorePreImportBackup() {
-    if (!importBackupPath) {
+    const grantId = importBackupGrant;
+    if (!isImportReview || !grantId || isRestoringImportBackup || isRollingBackImportRows) {
       return;
     }
 
+    const revision = importReviewRevision;
+    const isCurrent = () => isImportReview && revision === importReviewRevision && importBackupGrant === grantId;
     isRestoringImportBackup = true;
     importRestoreMessage = null;
     importRestoreError = null;
 
     try {
-      const validation = await validateLocalBackup(importBackupPath);
-      const confirmed = window.confirm(t('import.preImportBackupRestoreConfirm'));
-
+      try {
+        await validateLocalBackup(grantId);
+      } catch (err) {
+        if (!isCurrent()) return;
+        importBackupGrant = null;
+        throw err;
+      }
+      if (!isCurrent()) return;
+      const confirmed = await confirmAction(t('import.preImportBackupRestoreConfirm'));
+      if (!isCurrent()) return;
       if (!confirmed) {
         importRestoreMessage = t('import.preImportBackupRestoreCancelled');
         return;
       }
 
-      const result = await restoreLocalBackupToAppData(validation.backup_dir, true);
-      await reloadWorkspaceAfterDataReplace();
+      importBackupGrant = null;
+      const result = await restoreLocalBackupToAppData(grantId, true);
+      importRestoreSucceeded = true;
+      if (importSummary) importSummary = { ...importSummary, rollback_plan: undefined };
+      importRollbackCompleted = true;
       const message = t('import.preImportBackupRestored', { path: result.database_path });
       importRestoreMessage = message;
-      uiStore.toastSuccess(message);
+      try {
+        await reloadWorkspaceAfterDataReplace();
+        uiStore.toastSuccess(message);
+      } catch (err) {
+        importRestoreError = t('settings.backupRestoreRefreshFailed', { detail: backupActionErrorMessage(err) });
+        uiStore.toastWarning(importRestoreError);
+      }
     } catch (err) {
-      importRestoreError = backupActionErrorMessage(err);
-      uiStore.toastError(`${t('import.preImportBackupRestoreFailed')}: ${importRestoreError}`);
+      importRestoreError = `${t('import.preImportBackupRestoreFailed')}: ${backupActionErrorMessage(err)}`;
+      uiStore.toastError(importRestoreError);
     } finally {
       isRestoringImportBackup = false;
     }
@@ -780,23 +848,13 @@
   async function handleExport() {
     isExporting = true;
     try {
-      const { save } = await import('@tauri-apps/plugin-dialog');
       const dialogMetadata = exportDialogMetadata[exportFormat];
-      const savePath = await save({
-        defaultPath: `${exportEntity}-export.${dialogMetadata.defaultExtension}`,
-        filters: [
-          {
-            name: dialogMetadata.filterName,
-            extensions: [dialogMetadata.defaultExtension],
-          },
-        ],
+      const selected = await pickLocalFile('export', {
+        suggested_name: `${exportEntity}-export.${dialogMetadata.defaultExtension}`,
       });
+      if (!selected) return;
 
-      if (typeof savePath !== 'string') {
-        return;
-      }
-
-      const rows = await exportData(exportEntity, exportFormat, savePath);
+      const rows = await exportData(exportEntity, exportFormat, selected.grant_id);
       uiStore.toastSuccess(`${t('export.success')} (${rows})`);
     } catch {
       uiStore.toastError(t('export.failed'));
@@ -806,16 +864,26 @@
   }
 
   function close() {
+    importReviewRevision += 1;
     open = false;
     onclose?.();
   }
 </script>
 
 {#if open}
-  <div class="modal-backdrop" role="button" tabindex="0" onclick={(e) => { if (e.target === e.currentTarget) close(); }} onkeydown={(e) => { if (e.key === 'Escape') close(); }}>
+  <div
+    class="modal-backdrop"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="import-export-title"
+    tabindex="-1"
+    use:keyboardOverlayFocus
+    onclick={(e) => { if (e.target === e.currentTarget) close(); }}
+    onkeydown={(e) => { if (e.key === 'Escape' && !e.isComposing && !e.defaultPrevented) close(); }}
+  >
     <div class="modal import-export-modal">
       <div class="modal-header">
-        <span class="modal-title">{t('common.import')} / {t('common.export')}</span>
+        <span id="import-export-title" class="modal-title">{t('common.import')} / {t('common.export')}</span>
         <button class="icon-btn" onclick={close} type="button" aria-label={t('common.close')}>
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
             <path d="M12 4L4 12M4 4l8 8"/>
@@ -1119,6 +1187,14 @@
                       : t('import.confirmDuplicateWarnings', { count: preflightReport?.duplicate_warning_count ?? 0 })}
                   </p>
                 {/if}
+                {#if (preflightReport?.validation_errors?.length ?? 0) > 0}
+                  <p class="import-warnings">{t('import.invalidAmountsWillSkip', { count: preflightReport?.validation_errors?.length ?? 0 })}</p>
+                  <div class="validation-list" role="status">
+                    {#each preflightReport?.validation_errors ?? [] as error (error)}
+                      <p>{error}</p>
+                    {/each}
+                  </div>
+                {/if}
                 {#if !usesDuplicatePreflight}
                   <p class="import-stats">
                     {importEntity === 'activities'
@@ -1163,11 +1239,17 @@
                   </div>
                 </div>
                 {#if importSummary.errors.length > 0}
+                  {#if importSummary.created > 0 || (importSummary.merged ?? 0) > 0}
+                    <p class="import-warnings" role="status">{t('import.partialRowsWarning')}</p>
+                  {/if}
                   <div class="validation-list" role="alert">
                     {#each importSummary.errors.slice(0, 8) as error (error)}
                       <p>{error}</p>
                     {/each}
                   </div>
+                {/if}
+                {#if importRefreshError}
+                  <p class="backup-restore-status backup-restore-status--error" role="alert">{importRefreshError}</p>
                 {/if}
                 {#if importRollbackPlan}
                   <div class="rollback-summary">
@@ -1179,7 +1261,7 @@
                       class="btn btn-secondary"
                       onclick={rollbackImportRows}
                       type="button"
-                      disabled={isRollingBackImportRows || importRollbackCompleted}
+                      disabled={isRollingBackImportRows || isRestoringImportBackup || importRollbackCompleted}
                     >
                       {isRollingBackImportRows ? t('import.rollingBackRows') : t('import.rollbackImportedRows')}
                     </button>
@@ -1206,23 +1288,27 @@
                       <span>{t('import.preImportBackupCreated', { path: importBackupPath })}</span>
                       <span class="backup-summary-warning">{t('import.preImportBackupRestoreDesc')}</span>
                     </div>
+                    {#if importBackupGrant}
                     <button
                       class="btn btn-danger"
                       onclick={restorePreImportBackup}
                       type="button"
-                      disabled={isRestoringImportBackup}
+                      disabled={isRestoringImportBackup || isRollingBackImportRows}
                     >
                       {isRestoringImportBackup ? t('import.restoringBackup') : t('import.restorePreImportBackup')}
                     </button>
+                    {:else if !importRestoreSucceeded}
+                      <span>{t('import.preImportBackupReselect')}</span>
+                    {/if}
                   </div>
-                  {#if importRestoreMessage}
-                    <p class="backup-restore-status backup-restore-status--success">{importRestoreMessage}</p>
-                  {/if}
-                  {#if importRestoreError}
-                    <p class="backup-restore-status backup-restore-status--error" role="alert">
-                      {t('import.preImportBackupRestoreFailed')}: {importRestoreError}
-                    </p>
-                  {/if}
+                {/if}
+                {#if importRestoreMessage}
+                  <p class="backup-restore-status backup-restore-status--success">{importRestoreMessage}</p>
+                {/if}
+                {#if importRestoreError}
+                  <p class="backup-restore-status backup-restore-status--error" role="alert">
+                    {importRestoreError}
+                  </p>
                 {/if}
               </div>
             {/if}
@@ -1319,7 +1405,7 @@
             <button
               class="btn btn-primary"
               onclick={handleLegacyImport}
-              disabled={!selectedImportPath || isImporting}
+              disabled={!selectedImportGrant || isImporting}
               type="button"
             >
               {isImporting ? t('import.importing') : t('import.importButton')}
@@ -1424,7 +1510,7 @@
   .backup-summary {
     align-items: flex-start;
     background-color: var(--surface-hover);
-    border-left: 3px solid var(--color-primary);
+    border-inline-start: 3px solid var(--color-primary);
     color: var(--text-secondary);
     display: flex;
     gap: var(--space-3);
@@ -1450,7 +1536,7 @@
   .rollback-summary {
     align-items: flex-start;
     background-color: var(--surface-hover);
-    border-left: 3px solid var(--text-success);
+    border-inline-start: 3px solid var(--text-success);
     color: var(--text-secondary);
     display: flex;
     gap: var(--space-3);
@@ -1467,7 +1553,7 @@
   }
 
   .backup-restore-status {
-    border-left: 3px solid currentColor;
+    border-inline-start: 3px solid currentColor;
     font-size: var(--text-sm);
     margin: 0;
     padding: var(--space-3);
@@ -1585,7 +1671,7 @@
 
   .validation-list {
     background-color: var(--surface-hover);
-    border-left: 3px solid var(--text-danger);
+    border-inline-start: 3px solid var(--text-danger);
     color: var(--text-danger);
     display: flex;
     flex-direction: column;

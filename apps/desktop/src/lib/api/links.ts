@@ -86,6 +86,18 @@ export async function listEntityLinks(
   return links.map(mapLink);
 }
 
+export function pickLocalBookmark(): Promise<string | null> {
+  return invoke('pick_local_bookmark');
+}
+
+export function openLocalBookmark(link: Pick<EntityLink, 'id' | 'entityType' | 'entityId'>): Promise<void> {
+  return invoke('open_local_bookmark', {
+    link_id: link.id,
+    entity_type: link.entityType,
+    entity_id: link.entityId,
+  });
+}
+
 export async function updateEntityLink(
   id: string,
   data: Pick<CreateEntityLinkPayload, 'title' | 'kind' | 'target'>,

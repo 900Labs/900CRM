@@ -299,10 +299,10 @@
   }
 
   .permissions-status--success {
-    color: var(--color-success-600);
+    color: var(--text-success);
   }
 
   .permissions-status--error {
-    color: var(--color-danger-600);
+    color: var(--text-danger);
   }
 </style>

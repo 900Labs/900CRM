@@ -4,10 +4,13 @@
     createEntityLink,
     deleteEntityLink,
     listEntityLinks,
+    openLocalBookmark,
+    pickLocalBookmark,
     type EntityLink,
     type LinkEntityType,
   } from '$lib/api/links';
-  import { openExternalUrl, openLocalPath } from '$lib/utils/openExternal';
+  import { confirmAction } from '$lib/utils/confirmAction';
+  import { openExternalUrl } from '$lib/utils/openExternal';
 
   let {
     entityType,
@@ -37,6 +40,7 @@
       return;
     }
     void loadLinks(entityType, entityId.trim());
+    return () => { loadToken += 1; };
   });
 
   function messageFromError(error: unknown, fallback: string): string {
@@ -91,15 +95,8 @@
   async function addFileLink(): Promise<void> {
     errorMessage = null;
     try {
-      const { open: openDialog } = await import('@tauri-apps/plugin-dialog');
-      const selected = await openDialog({
-        multiple: false,
-        directory: false,
-        title: t('entityLinks.chooseFile'),
-      });
-      if (!selected || Array.isArray(selected)) {
-        return;
-      }
+      const selected = await pickLocalBookmark();
+      if (!selected) return;
       isSaving = true;
       const link = await createEntityLink({
         entityType,
@@ -123,7 +120,7 @@
     errorMessage = null;
     try {
       if (link.kind === 'path') {
-        await openLocalPath(link.target);
+        await openLocalBookmark(link);
       } else {
         await openExternalUrl(link.target);
       }
@@ -135,16 +132,19 @@
   }
 
   async function removeLink(link: EntityLink): Promise<void> {
-    if (!window.confirm(t('entityLinks.confirmDelete'))) {
-      return;
-    }
-    deletingId = link.id;
-    errorMessage = null;
+    const { id, entityType: type, entityId: ownerId } = link;
+    if (deletingId || type !== entityType || ownerId !== entityId.trim()) return;
+
+    const token = loadToken;
+    const isCurrent = () => token === loadToken && type === entityType && ownerId === entityId.trim();
+    deletingId = id;
     try {
-      await deleteEntityLink(link.id);
-      links = links.filter((item) => item.id !== link.id);
+      if (!(await confirmAction(t('entityLinks.confirmDelete'))) || !isCurrent()) return;
+      errorMessage = null;
+      await deleteEntityLink(id);
+      if (isCurrent()) links = links.filter((item) => item.id !== id);
     } catch (error) {
-      errorMessage = messageFromError(error, t('entityLinks.deleteFailed'));
+      if (isCurrent()) errorMessage = messageFromError(error, t('entityLinks.deleteFailed'));
     } finally {
       deletingId = null;
     }
@@ -221,7 +221,7 @@
             class="btn btn-ghost btn-sm"
             type="button"
             onclick={() => void removeLink(link)}
-            disabled={deletingId === link.id}
+            disabled={deletingId !== null}
           >
             {deletingId === link.id ? t('common.loading') : t('common.delete')}
           </button>
@@ -275,7 +275,7 @@
     padding: 0;
     background: transparent;
     color: var(--text-accent);
-    text-align: left;
+    text-align: start;
     cursor: pointer;
     font-weight: var(--weight-medium);
   }

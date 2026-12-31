@@ -111,16 +111,25 @@ describe('organization API', () => {
       updated_at: '2026-06-24T09:00:00Z',
     });
 
-    await updateOrganization('org-1', {
+    await expect(
+      updateOrganization('org-1', {
+        email: null,
+        phone: '   ',
+        website: ' https://new.acme.test ',
+        city: undefined,
+        owner: undefined,
+      }),
+    ).resolves.toMatchObject({
       email: null,
-      phone: '   ',
-      website: ' https://new.acme.test ',
+      phone: null,
+      website: 'https://new.acme.test',
+      city: 'Lagos',
     });
 
     expect(invokeMock).toHaveBeenCalledWith('update_organization', {
       id: 'org-1',
-      email: null,
-      phone: null,
+      email: '',
+      phone: '',
       website: 'https://new.acme.test',
     });
   });

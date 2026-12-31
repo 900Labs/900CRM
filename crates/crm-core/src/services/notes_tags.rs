@@ -27,7 +27,7 @@ impl CrmCore {
         ensure_entity_exists(&self.db.conn, entity_type, &entity_id)?;
 
         let device_id = self.device_id.clone();
-        let tx = self.db.conn.unchecked_transaction()?;
+        let tx = self.db.conn.savepoint()?;
         let note = storage::notes::create_note(&tx, &content, entity_type, &entity_id, &device_id)?;
         storage::sync::record_change(
             &tx,
@@ -103,7 +103,7 @@ impl CrmCore {
     pub fn delete_note(&mut self, id: &str) -> CrmResult<()> {
         let before = storage::notes::get_note(&self.db.conn, id)?;
         let device_id = self.device_id.clone();
-        let tx = self.db.conn.unchecked_transaction()?;
+        let tx = self.db.conn.savepoint()?;
         storage::notes::soft_delete_note(&tx, id)?;
         storage::sync::record_change(&tx, "note", id, "__delete__", Some(id), None, &device_id)?;
         record_audit_json(
@@ -122,9 +122,9 @@ impl CrmCore {
 
     pub fn create_tag(&mut self, name: String, color: Option<String>) -> CrmResult<Tag> {
         let name = normalize_required(&name, "Tag name")?;
-        let color = normalize_color(color);
+        let color = normalize_color(color)?;
         let device_id = self.device_id.clone();
-        let tx = self.db.conn.unchecked_transaction()?;
+        let tx = self.db.conn.savepoint()?;
         let tag = storage::tags::create_tag(&tx, &name, &color, &device_id)?;
         storage::sync::record_change(
             &tx,
@@ -150,11 +150,12 @@ impl CrmCore {
     }
 
     pub fn get_tag(&self, id: &str) -> CrmResult<Tag> {
-        storage::tags::get_tag(&self.db.conn, id)
+        storage::tags::get_tag(&self.db.conn, id).map(safe_tag_color)
     }
 
     pub fn list_tags(&self) -> CrmResult<Vec<Tag>> {
         storage::tags::list_tags(&self.db.conn)
+            .map(|tags| tags.into_iter().map(safe_tag_color).collect())
     }
 
     pub fn update_tag(
@@ -168,7 +169,7 @@ impl CrmCore {
             Some(value) => Some(normalize_required(&value, "Tag name")?),
             None => None,
         };
-        let color = normalize_color_update(color);
+        let color = normalize_color_update(color)?;
 
         let device_id = self.device_id.clone();
         let tx = self.db.conn.unchecked_transaction()?;
@@ -185,13 +186,13 @@ impl CrmCore {
             &device_id,
         )?;
         tx.commit()?;
-        Ok(tag)
+        Ok(safe_tag_color(tag))
     }
 
     pub fn delete_tag(&mut self, id: &str) -> CrmResult<()> {
         let before = storage::tags::get_tag(&self.db.conn, id)?;
         let device_id = self.device_id.clone();
-        let tx = self.db.conn.unchecked_transaction()?;
+        let tx = self.db.conn.savepoint()?;
         storage::tags::soft_delete_tag(&tx, id)?;
         storage::sync::record_change(&tx, "tag", id, "__delete__", Some(id), None, &device_id)?;
         record_audit_json(
@@ -226,7 +227,7 @@ impl CrmCore {
         };
 
         let device_id = self.device_id.clone();
-        let tx = self.db.conn.unchecked_transaction()?;
+        let tx = self.db.conn.savepoint()?;
         let changed =
             storage::tags::add_tag_to_entity(&tx, entity_type, &entity_id, &tag_id, &device_id)?;
         if changed {
@@ -272,7 +273,7 @@ impl CrmCore {
         };
 
         let device_id = self.device_id.clone();
-        let tx = self.db.conn.unchecked_transaction()?;
+        let tx = self.db.conn.savepoint()?;
         let changed = storage::tags::remove_tag_from_entity(&tx, entity_type, &entity_id, &tag_id)?;
         if changed {
             storage::sync::record_change(
@@ -308,6 +309,7 @@ impl CrmCore {
         let entity_id = normalize_id(&entity_id, "entity_id")?;
         ensure_entity_exists(&self.db.conn, entity_type, &entity_id)?;
         storage::tags::get_tags_for_entity(&self.db.conn, entity_type, &entity_id)
+            .map(|tags| tags.into_iter().map(safe_tag_color).collect())
     }
 }
 
@@ -347,20 +349,39 @@ fn normalize_required(value: &str, label: &str) -> CrmResult<String> {
     Ok(trimmed.to_string())
 }
 
-fn normalize_color(color: Option<String>) -> String {
-    color
-        .and_then(|value| {
-            let trimmed = value.trim().to_string();
-            (!trimmed.is_empty()).then_some(trimmed)
-        })
-        .unwrap_or_else(|| storage::tags::DEFAULT_TAG_COLOR.to_string())
+fn safe_tag_color(mut tag: Tag) -> Tag {
+    if !valid_tag_color(&tag.color) {
+        tag.color = storage::tags::DEFAULT_TAG_COLOR.to_string();
+    }
+    tag
 }
 
-fn normalize_color_update(color: Option<TagColorUpdate>) -> Option<String> {
-    color.map(|update| match update {
-        TagColorUpdate::Set(value) => normalize_color(Some(value)),
-        TagColorUpdate::Reset => storage::tags::DEFAULT_TAG_COLOR.to_string(),
-    })
+pub(super) fn valid_tag_color(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(u8::is_ascii_hexdigit)
+}
+
+fn normalize_color(color: Option<String>) -> CrmResult<String> {
+    let value = color.unwrap_or_default();
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(storage::tags::DEFAULT_TAG_COLOR.to_string());
+    }
+    if !valid_tag_color(value) {
+        return Err(CrmError::InvalidInput(
+            "Tag color must be a six-digit hex color".into(),
+        ));
+    }
+    Ok(value.to_string())
+}
+
+fn normalize_color_update(color: Option<TagColorUpdate>) -> CrmResult<Option<String>> {
+    color
+        .map(|update| match update {
+            TagColorUpdate::Set(value) => normalize_color(Some(value)),
+            TagColorUpdate::Reset => Ok(storage::tags::DEFAULT_TAG_COLOR.to_string()),
+        })
+        .transpose()
 }
 
 fn ensure_entity_exists(conn: &Connection, entity_type: &str, entity_id: &str) -> CrmResult<()> {

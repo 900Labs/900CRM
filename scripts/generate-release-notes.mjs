@@ -25,19 +25,26 @@ writeFileSync(outFile, releaseNotes(releaseTitle));
 console.log(`Release notes written to ${toDisplayPath(outFile)}`);
 
 function releaseNotes(title) {
-  return `${title}
+  const distribution = args.has('signed')
+    ? `Windows installers carry an Authenticode signature. Each Windows and Linux
+installer has a detached Tauri signature (.sig). Check the corresponding
+SHA-256 file and publisher or signature before installing.
 
-This release was packaged by the manual release workflow.
+Use Settings to check for updates after publication. Save your work and make a
+backup before choosing to install an update. The app does not check at startup.`
+    : `Unsigned test packages for maintainer evaluation only.
+These builds do not offer updates in Settings.`;
 
-Scope:
-- Windows, macOS, and Linux Tauri bundles from the workflow matrix.
-- SHA-256 checksum files and release metadata generated per platform.
-- SPDX-shaped dependency inventory generated from package-lock.json and Cargo.lock.
+  return `# ${title}
 
-Boundaries:
-- Artifacts are not signed.
-- macOS artifacts are not notarized.
-- No update channel, telemetry, crash reporting, or credential handling is configured.
+- Windows x64 installers (.msi and .exe)
+- Linux x86-64 packages (.deb and .AppImage), built on Ubuntu 22.04
+- Per-platform checksums, release metadata and SPDX dependency inventories
+
+${distribution}
+
+The Linux targets are Ubuntu 22.04 and Debian 12 with WebKitGTK 4.1.
+AppImage launch requires working FUSE support. No macOS installer is included.
 `;
 }
 
@@ -79,6 +86,7 @@ Usage:
 Options:
   --release-version <value>  Release/package version label. Defaults to the Tauri app version.
   --release-title <value>    Human-readable release title. Defaults to "<app name> <release version>".
+  --signed                   Describe verified signed artifacts and the manual updater.
   --out <file>               Output file. Defaults to release-notes.md.
   --help, -h                 Show this help.
 

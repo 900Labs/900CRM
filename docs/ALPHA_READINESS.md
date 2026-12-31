@@ -1,7 +1,7 @@
 # Alpha Release Readiness Audit
 
 Date: 2026-06-27
-Last updated: 2026-09-10
+Last updated: 2026-12-27
 Branch: `codex/alpha-release-readiness-audit`
 Baseline: canonical `main` before this branch was `c912f669baf7bfdaac9dab163a15e1e0fe08c6ab`.
 
@@ -14,9 +14,9 @@ behavior, dependencies, release publishing, or package-generation changes.
 
 900CRM appears close to the requested alpha end state when run from source:
 Phases 0-5 are materially complete for the current accepted scope, with the
-caveats documented below. Phase 6, Alpha Release, is not complete because the
-project still lacks produced and published Windows, macOS, and Linux installer
-evidence. Phase 7 is complete only for the currently accepted local stdio MCP
+caveats documented below. Phase 6, Alpha Release, still needs native
+installer testing and publication. Windows and Linux packages exist in a draft.
+macOS packaging is deferred. Phase 7 is complete only for the accepted local stdio MCP
 scope. A separate future network MCP server package remains deferred unless it
 is intentionally pulled into scope later.
 
@@ -29,10 +29,9 @@ summary. The next product phase should keep deepening customer/account
 workspaces, pipeline guidance, activities/calendar workflows, reports, and
 navigation structure before broad new platform work.
 
-The previously active GitHub Actions billing/spending-limit blocker was
-resolved as of 2026-08-07: the CI suite now runs green across Ubuntu, Windows,
-and macOS. The remaining Phase 6 (Alpha Release) gaps are distribution items
-(macOS signing/notarization credentials, code signing), not CI availability.
+The remaining Phase 6 gates are signed Windows and Linux downloads,
+install and recovery tests on the target systems, and a working user-initiated
+upgrade from a published release. macOS delivery is a later milestone.
 
 Local verification can increase confidence in source health, but it does not
 prove installability for non-technical users. Installability needs actual
@@ -84,7 +83,9 @@ Current evidence:
   panes, i18n, and offline-first behavior as current user-facing surfaces.
 - `ARCHITECTURE.md` maps the desktop shell, Tauri IPC command layer,
   `crm-core`, storage, stores, routes, and frontend API wrappers.
-- `docs/DATA_MODEL.md` states the current schema is version 14 and documents
+- `docs/DATA_MODEL.md` records schema version 18, including quotes, stage history,
+  removal of legacy mail password values and the earlier `activity_due_time`
+  marker. It documents date-only and timed activity storage,
   contacts (including person lifecycle and optional owner), organizations,
   deals, activities, notes, tags, custom fields, entity links, saved views,
   settings, search, reports, audit, sync metadata, proposed actions, backups,
@@ -118,12 +119,10 @@ Current evidence:
 
 Remaining caveats:
 
-- 900CRM does not provide application-level database encryption, app lock,
-  encrypted backups, encrypted exports, or active sync credential management.
-- Real multi-device sync transport is not implemented; only local sync metadata
-  and settings/status foundations exist.
-- Optional email settings, if entered, are local settings strings; stronger
-  secret storage is deferred.
+- [Workspace protection](WORKSPACE_PROTECTION.md) is optional. Verify keychain access, protected backups and restore on the target systems before distribution.
+- [Folder transfers](FOLDER_MERGE.md) require manual review. Automatic sync remains unavailable.
+- [Email and CalDAV](SLICE_8.md) use per-request credentials. Verify the supported operations against test accounts before release.
+- Pocket transfers use unencrypted files. The [acceptance plan](ACCEPTANCE.md#slice-8-checks) includes a physical phone round trip.
 
 ### Phase 3 - Import, Export, Backup, And Data Operations
 
@@ -146,8 +145,7 @@ Remaining caveats:
 - Audit logs, proposed actions, external clients, and external-client
   permissions are export-only diagnostics, not import/activation/replay paths.
 - There is no cloud import/export service or automatic upload.
-- Backups and exports are local unencrypted files; users must choose trusted or
-  encrypted storage when data sensitivity requires it.
+- Backups can be encrypted. Export and transfer files and backup metadata remain readable.
 
 ### Phase 4 - Verification, Public Docs, And Release Guardrails
 
@@ -160,6 +158,8 @@ Current evidence:
   including release-note sample generation, release-manifest sample generation,
   release guardrails, frontend checks/tests/build, browser smoke tests, Rust
   formatting, Clippy, workspace check, and workspace tests.
+  CI also checks and tests Rust on Ubuntu, Windows and macOS and builds a
+  debug Linux `.deb` in an Ubuntu 22.04 container.
 - `docs/RELEASE.md` records the manual release checklist, release artifact
   expectations, release guardrail scan, and intentionally not implemented
   release systems.
@@ -209,20 +209,24 @@ Status: `Incomplete/blocker`.
 Current evidence:
 
 - `README.md` states that pre-built release installers are not published yet.
-- The README roadmap still leaves `Windows, macOS, Linux release installers`
-  unchecked.
+- [Packaging run 31685003675](https://github.com/900Labs/900CRM/actions/runs/31685003675)
+  produced the unsigned Windows and Linux packages for the unpublished
+  `v0.9.0` draft at `0378b0b5`. The current Linux build target changed after that run.
+- The manual Linux packaging job now checks installation of the Debian
+  package and startup of the extracted AppImage on Ubuntu 22.04 and Debian 12.
+  Normal AppImage mounting and [large-board measurements](PIPELINE_LOAD.md)
+  on low-memory HDD desktops still need separate evidence.
 - `docs/RELEASE.md` states that normal CI is verification-only and does not
   build or publish release installers.
 - `.github/workflows/release.yml` defines a manual release packaging workflow
-  with preflight, package matrix, artifact upload, release metadata, checksums,
-  SBOM-shaped output, and guarded optional GitHub Release publishing.
-- `npm run release:preflight:local` now gives maintainers a local source
-  preflight that mirrors the workflow preflight commands where feasible without
-  installing OS packages, installing Playwright browsers, building installers,
-  signing, notarizing, uploading artifacts, or publishing a release.
+  with preflight, separate Windows and Linux packages, optional signing,
+  checksums, a verified updater feed and explicit draft creation.
+- `npm run release:preflight:local` checks the source, tests signing with
+  disposable keys and exercises the updater with simulated desktop commands.
+  Packaging, production signing and publication are separate steps.
 - `npm run release:artifacts:verify` now gives maintainers a deterministic
   local integrity check for already downloaded manual workflow package,
-  checksum, metadata, and SBOM artifacts once Actions can produce them.
+  checksum, metadata, and SBOM artifacts.
 - `docs/sprint_096_macos_package_smoke_evidence_2026-06-27.md` records a local
   macOS run where `npm run release:preflight:local` passed, the optimized
   macOS release binary built, `target/release/bundle/macos/900CRM.app` was
@@ -245,31 +249,20 @@ Current evidence:
   macos`, and mounts the DMG to confirm `900CRM.app` plus the `Applications`
   symlink are present. This remains local unsigned and unnotarized maintainer
   evidence only.
-- `docs/RELEASE.md` lists manual release verification and intentionally not
-  implemented release systems such as signing, notarization, default automatic
-  publishing, upgrade/update channel, telemetry, and crash reporting.
+- [Signed releases](SIGNED_RELEASES.md) describes the two signing steps, the
+  user-initiated updater and manual checks before distribution.
 
 Remaining before Phase 6 can be called complete:
 
-- ~~Resolve the GitHub Actions billing/spending-limit blocker so jobs can start.~~
-  (Resolved 2026-08-07; CI runs green across Ubuntu/Windows/macOS.)
-- Run the manual release packaging workflow from the intended ref and preserve
-  evidence that preflight and all package jobs completed.
-- Produce and inspect Windows and Linux package artifacts. (macOS `.dmg` is
-  deferred until Apple Developer ID signing + notarization are available.)
-- Produce workflow-backed macOS package evidence. A local headless DMG helper
-  and local macOS smoke wrapper can create and inspect a basic unsigned and
-  unnotarized DMG for maintainer evidence, but they do not replace manual
-  workflow artifacts, signing, notarization, downloaded-artifact verification,
-  cross-platform package proof, or end-user install smoke.
+- Build signed Windows and Linux packages from the intended tag and retain
+  the preflight, signing and verification results.
 - Produce and preserve checksums, release metadata, SBOM-shaped dependency
   inventory, and release notes.
 - Run the downloaded-artifact verifier against the real workflow artifacts and
   preserve the command output as release evidence.
 - Smoke test the packaged desktop app on each target platform.
-- Publish or draft a GitHub Release only through the guarded release process.
-- Keep signing, notarization, auto-update, telemetry, and crash reporting marked
-  as not implemented until a future sprint intentionally adds them.
+- Publish the reviewed draft and test the user-initiated upgrade on all four
+  formats with backup and restore checks. A draft by itself leaves this open.
 
 Local `npm`, `cargo`, browser, and `npm run release:preflight:local` checks can
 be green while this phase remains incomplete. They do not prove that a
@@ -312,11 +305,8 @@ MCP boundary is accepted; a future network server package is not complete.
 
 ## Primary Alpha Gap
 
-The main remaining alpha gap is distribution proof, not source feature shape.
-The repository has a manual packaging workflow and release metadata helpers.
-The Actions billing/spending-limit blocker was resolved (2026-08-07) and the CI
-suite runs green across Ubuntu, Windows, and macOS, but a manual packaging run
-that produces and smoke-tests real platform artifacts (and, for macOS,
-signing/notarization credentials) has not yet been completed. Until platform
-artifacts are produced and smoke-tested, 900CRM should continue to be described
-as source-evaluable rather than installable by non-technical alpha users.
+The remaining work is to verify the exact packages intended for distribution.
+Build from the intended ref, check the downloaded artifacts and test installation
+and launch on each target platform. The older draft predates the Ubuntu 22.04
+build environment. See [Release Readiness](RELEASE.md) for the checks and the
+separate macOS signing and notarization requirements.

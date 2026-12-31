@@ -12,11 +12,14 @@ permissions:
 jobs:
   verify:
     name: Verify
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Linux system dependencies
         run: |
@@ -35,7 +38,7 @@ jobs:
             wget
 
       - name: Set up Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 20
           cache: npm
@@ -47,7 +50,10 @@ jobs:
           rustup default stable
 
       - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Audit locked dependencies
+        uses: ./.github/actions/audit-dependencies
 
       - name: Install Node.js dependencies
         run: npm ci
@@ -58,11 +64,32 @@ jobs:
       - name: Generate sample release manifest
         run: npm run release:manifest:sample
 
+      - name: Test release integrity, signing and updater verification
+        run: |
+          cargo fetch --locked --manifest-path scripts/updater-verify/Cargo.toml
+          node --test scripts/release-artifacts.test.mjs scripts/release-updater.test.mjs \
+            scripts/release-signed.test.mjs scripts/verify-public-release-guardrails.test.mjs
+
+      - name: Check documentation references and the current schema
+        run: |
+          node scripts/check-doc-references.mjs
+          node scripts/ci/schema-version.mjs
+
+      - name: Check the Linux guest scripts and desktop result validation
+        run: |
+          for script in scripts/low-resource/linux-vm*.sh; do bash -n "$script"; done
+          PYTHONPYCACHEPREFIX="$RUNNER_TEMP/probe" python3 -m py_compile scripts/low-resource/linux-vm-probe.py
+          python3 -B scripts/low-resource/test_linux_vm_probe.py
+          python3 -B scripts/low-resource/test_linux_vm_report.py
+
       - name: Lint frontend tooling
         run: npm run lint
 
       - name: Check public release guardrails
         run: npm run check:release-guardrails
+
+      - name: Verify language keys and placeholders
+        run: node scripts/locale-review.mjs
 
       - name: Check frontend types
         run: npm run check
@@ -76,36 +103,59 @@ jobs:
       - name: Install Playwright Chromium
         run: npx playwright install chromium
 
+      - name: Look for the previous successful main performance report
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if previous=$(gh run list --workflow ci.yml --branch main --event push --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty') &&
+            [[ -n "$previous" ]] && gh run download "$previous" --name low-resource --dir "$RUNNER_TEMP/low-resource"; then
+            echo "LOW_RESOURCE_BASELINE=$RUNNER_TEMP/low-resource/results.json" >> "$GITHUB_ENV"
+          else
+            echo "::notice::No prior report available. This run will still check behavior and timing goals."
+          fi
+
+      - name: Check Day, Contacts and Pipeline at 4x and 6x CPU slowdown
+        run: npm run test:low-resource:built
+
+      - name: Keep synthetic low-resource measurements
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: low-resource
+          path: dist/low-resource/results.json
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Browser smoke test
         run: npm run test:e2e
+
+      - name: Exercise opt-in updates with simulated desktop commands
+        env:
+          VITE_900CRM_SIGNED_UPDATES: '1'
+        run: npm run test:e2e -- updater.smoke.spec.ts
 
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
 
       - name: Lint Rust
-        run: cargo clippy --workspace -- -D warnings
+        run: cargo clippy --locked --workspace -- -D warnings
 
       - name: Check Rust workspace
-        run: cargo check --workspace
+        run: cargo check --locked --workspace
 
       - name: Test Rust workspace
-        run: cargo test --workspace
-
-      - name: Security audit (best-effort)
-        uses: rustsec/audit-check@v2.0.0
-        continue-on-error: true
+        run: cargo test --locked --workspace
 
   rust-cross:
-    name: Rust cross-compile (${{ matrix.os }})
+    name: Rust 1.89 MSRV (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-24.04, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Linux system dependencies
         if: runner.os == 'Linux'
@@ -124,38 +174,38 @@ jobs:
             pkg-config \
             wget
 
-      - name: Set up Rust stable
+      - name: Set up the minimum supported Rust toolchain
         run: |
-          rustup toolchain install stable --profile minimal --component clippy --component rustfmt
-          rustup default stable
+          rustup toolchain install 1.89.0 --profile minimal --component clippy
+          rustup default 1.89.0
 
       - name: Set up Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 20
           cache: npm
           cache-dependency-path: package-lock.json
 
       - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Install Node.js dependencies
         run: npm ci
 
       - name: Check Rust workspace
-        run: cargo check --workspace
+        run: cargo check --locked --workspace
 
       - name: Lint Rust
-        run: cargo clippy --workspace -- -D warnings
+        run: cargo clippy --locked --workspace -- -D warnings
 
       - name: Test Rust workspace
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
 
   bundle-smoke:
     name: Tauri bundle smoke (Linux .deb)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     container:
-      image: ubuntu:22.04
+      image: ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
     env:
       DEBIAN_FRONTEND: noninteractive
 
@@ -166,31 +216,44 @@ jobs:
           apt-get install -y --no-install-recommends ca-certificates curl git tar xz-utils
 
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Ubuntu 22.04 link dependencies
         run: bash scripts/ci/linux-ubuntu-22.04-apt.sh
 
       - name: Set up Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 20
           cache: npm
           cache-dependency-path: package-lock.json
 
-      - name: Set up Rust stable
+      - name: Install the pinned Linux Rust toolchain
         run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          bash scripts/ci/install-linux-rust.sh
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          . "$HOME/.cargo/env"
-          rustup default stable
 
       - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Install Node.js dependencies
         run: npm ci
 
       - name: Build and bundle (debug .deb linked on Ubuntu 22.04)
         working-directory: apps/desktop
-        run: npx tauri build --bundles deb --debug
+        run: npx tauri build --bundles deb --debug -- --locked
+
+      - name: Verify Debian runtime dependencies
+        run: |
+          set -eu
+          for package in target/debug/bundle/deb/*.deb; do
+            if [ ! -f "$package" ]; then
+              echo "Missing Debian package: $package" >&2
+              exit 1
+            fi
+            depends=$(dpkg-deb --field "$package" Depends)
+            if ! printf '%s\n' "$depends" | grep -q '[^[:space:]]'; then
+              echo "No runtime dependencies declared in $package" >&2
+              exit 1
+            fi
+          done

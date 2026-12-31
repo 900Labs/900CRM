@@ -15,7 +15,7 @@ describe('reports API', () => {
     invokeMock.mockReset();
   });
 
-  it('requests the pipeline conversion report through the expected command', async () => {
+  it('preserves the separate snapshot and recorded transition metrics from IPC', async () => {
     const report = {
       generated_at: '2026-07-08T00:00:00Z',
       total_deals: 2,
@@ -23,8 +23,13 @@ describe('reports API', () => {
       closed_won: 1,
       closed_lost: 0,
       overall_win_rate: 1,
-      stage_metrics: [],
-      transition_metrics: [],
+      stage_metrics: [
+        { stage: 'Lead', count: 1, total_value: 0, weighted_value: 0, stage_share: 0.5 },
+        { stage: 'Qualified', count: 0, total_value: 0, weighted_value: 0, stage_share: 0 },
+      ],
+      transition_metrics: [
+        { from_stage: 'Lead', to_stage: 'Qualified', from_count: 2, to_count: 1, ratio: 0.5 },
+      ],
     };
     invokeMock.mockResolvedValueOnce(report);
 

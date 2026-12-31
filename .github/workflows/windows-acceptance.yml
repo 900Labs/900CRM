@@ -1,0 +1,206 @@
+name: Windows desktop acceptance
+
+on:
+  workflow_dispatch:
+    inputs:
+      packaging_run:
+        description: Run ID of the unsigned release.yml build from this branch
+        type: string
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  native:
+    name: Windows Rust 1.89
+    runs-on: windows-2025
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Select MSVC toolchain
+        run: |
+          rustup toolchain install 1.89.0 --profile minimal --component clippy
+          rustup default 1.89.0
+          rustc -vV
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo check --locked --workspace
+      - run: cargo clippy --locked --workspace -- -D warnings
+      - run: cargo test --locked --workspace
+        if: ${{ !cancelled() }}
+
+  source:
+    name: Verify the Windows packaging run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    outputs:
+      run_id: ${{ steps.candidate.outputs.run_id }}
+      sha: ${{ steps.candidate.outputs.sha }}
+      version: ${{ steps.candidate.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.packaging_run }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          endpoint="repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID"
+          details=$(gh api "$endpoint")
+          jq -e --arg branch "$GITHUB_REF_NAME" --arg repo "$GITHUB_REPOSITORY" '
+            .path == ".github/workflows/release.yml" and .event == "workflow_dispatch"
+            and .head_branch == $branch and .head_repository.full_name == $repo
+          ' <<< "$details" >/dev/null
+          source_sha=$(jq -r '.head_sha' <<< "$details")
+          git merge-base --is-ancestor "$source_sha" HEAD
+          # Never attribute results to different product or dependency inputs.
+          git diff --exit-code --stat "$source_sha" HEAD -- . ':!docs/' ':!.github/workflows/windows-acceptance.yml' ':!scripts/ci/windows-*.mjs' ':!scripts/ci/windows-seed.rs' ':!scripts/ci/windows-dialog.ps1' ':!scripts/ci/windows-installer.ps1'
+          version=$(node -p "require('./package.json').version")
+          echo "Checking Windows installers from $source_sha ($version), run $RUN_ID."
+          while true; do
+            jobs=$(gh api "$endpoint/jobs")
+            result=$(jq -r '.jobs[] | select(.name == "Windows candidate") | .conclusion // "pending"' <<< "$jobs")
+            if [[ "$result" == success ]]; then break; fi
+            if [[ -n "$result" && "$result" != pending ]] || jq -e '.jobs[] | select(.name == "Preflight" and .conclusion != null and .conclusion != "success")' <<< "$jobs" >/dev/null; then
+              echo "::error::Unsigned Windows packaging did not succeed"
+              exit 1
+            fi
+            if [[ "$(gh api "$endpoint" --jq .status)" == completed ]]; then
+              gh api "$endpoint/jobs" --jq '.jobs[] | [.name,.conclusion]'
+              gh api "$endpoint/jobs" | jq -e '.jobs[] | select(.name == "Windows candidate" and .conclusion == "success")' >/dev/null
+              break
+            fi
+            sleep 45
+          done
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "sha=$source_sha" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  desktop:
+    name: ${{ matrix.format }} / ${{ matrix.scenario }}
+    needs: source
+    runs-on: windows-2025
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        format: [msi, exe]
+        scenario: [fresh, upgrade, encrypted, board, transfer, backup, rollback, exchange, print, drafts, combined, contacts]
+    env:
+      CANDIDATE_SHA: ${{ needs.source.outputs.sha }}
+      VERSION: ${{ needs.source.outputs.version }}
+      FORMAT: ${{ matrix.format }}
+      SCENARIO: ${{ matrix.scenario }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: Fetch packages, checksums and dependency inventory from the same run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.source.outputs.run_id }}
+          pattern: 900crm-${{ needs.source.outputs.version }}-windows-*
+          path: candidate
+      - name: Verify package hashes and revision
+        run: |
+          node scripts/verify-release-artifacts.mjs --artifact-root candidate --release-version "$env:VERSION" --release-sha "$env:CANDIDATE_SHA" --release-ref "$env:GITHUB_REF_NAME" --platforms windows --for-publication
+      - run: npm ci
+      - name: Obtain the original 0.9.0 installer when readable
+        if: matrix.scenario == 'upgrade'
+        id: previous
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "$FORMAT" == msi ]]; then
+            asset=512776719
+            digest=b9d0b7ed04831ac675f39c29532b6984405b03caef74f097b3efe8c4fce551da
+          else
+            asset=512776717
+            digest=70517b40d09735f71b3bd9ebcbc6daf41c454210d5f53866ea3e55b7e50c1390
+          fi
+          if gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$asset" > "older.$FORMAT"; then
+            if jq -e --argjson asset "$asset" '.id == $asset and .content_type != null' "older.$FORMAT" >/dev/null 2>&1; then
+              echo "The draft API returned metadata only. Building from the pinned tag."
+            else
+              echo "$digest  older.$FORMAT" | sha256sum -c -
+              echo "original=true" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "Original asset unavailable. Building a separate baseline from the v0.9.0 source."
+          fi
+      - name: Check out the exact v0.9.0 source for an upgrade control
+        if: matrix.scenario == 'upgrade' && steps.previous.outputs.original != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 0378b0b51fa9b325ef4ff2755c22f3b79fb31a06
+          path: previous
+          persist-credentials: false
+      - name: Rebuild 0.9.0 only on the upgrade runner
+        if: matrix.scenario == 'upgrade' && steps.previous.outputs.original != 'true'
+        working-directory: previous
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci
+          bundle=msi
+          if [[ "$FORMAT" == exe ]]; then bundle=nsis; fi
+          (cd apps/desktop && npx --no-install tauri build --bundles "$bundle" -- --locked)
+          cp target/release/bundle/"$bundle"/*."$FORMAT" "../older.$FORMAT"
+          sha256sum "../older.$FORMAT"
+      - name: Prepare schema 10 using the original core when the draft is unavailable
+        if: matrix.scenario == 'upgrade' && steps.previous.outputs.original != 'true'
+        working-directory: previous
+        run: |
+          New-Item -ItemType Directory -Force crates/crm-core/examples | Out-Null
+          Copy-Item ../scripts/ci/windows-seed.rs crates/crm-core/examples/windows_upgrade.rs
+          cargo run --release --locked -p crm-core --example windows_upgrade
+      - name: Install, exercise the native desktop, uninstall and verify retained data
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $packages = @(Get-ChildItem candidate -Recurse -File -Filter "*.$env:FORMAT")
+          if ($packages.Count -ne 1) { throw 'Expected one verified installer in this format.' }
+          $options = @{
+            Package = $packages[0].FullName
+            EvidenceDir = Join-Path $env:RUNNER_TEMP '900crm-receipts'
+          }
+          switch ($env:SCENARIO) {
+            'fresh'     {}
+            'upgrade'   {
+              $options.Baseline = "older.$env:FORMAT"
+              if ('${{ steps.previous.outputs.original }}' -ne 'true') { $options.TaggedWorkspace = $true }
+            }
+            'encrypted' { $options.Encrypted = $true }
+            default     { $options.Scenario = $env:SCENARIO }
+          }
+          ./scripts/ci/windows-installer.ps1 @options
+
+      - name: Save synthetic quote PDFs and passing installation receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-${{ matrix.format }}-${{ matrix.scenario }}-${{ github.run_attempt }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/900crm-receipts/passed.json
+            ${{ runner.temp }}/900crm-receipts/quotes/*.pdf

@@ -15,8 +15,11 @@ export interface PipelineStageMetric {
 export interface StageTransitionMetric {
   from_stage: string;
   to_stage: string;
+  /** Distinct undeleted deals observed in from_stage since tracking began. */
   from_count: number;
+  /** Subset of those deals that ever moved directly from from_stage to to_stage. */
   to_count: number;
+  /** Zero with no observations. Display a rate only when from_count is positive. */
   ratio: number;
 }
 

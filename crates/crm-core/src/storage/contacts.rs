@@ -11,10 +11,12 @@
 //!
 //! # FTS5 Sync
 //!
-//! The `contacts_fts` virtual table is kept in sync manually:
-//! - Insert → insert a corresponding FTS row.
-//! - Update → delete old FTS row + insert new one.
-//! - Delete → delete FTS row.
+//! The external-content `contacts_fts` index mirrors the indexed fields of
+//! every contact row, as do the bulk rebuilds used by folder merge and encryption.
+//! Search queries exclude archived rows via `deleted_at`, so archiving and
+//! restoring do not change the index.
+
+use std::collections::{BTreeMap, HashMap};
 
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
@@ -190,6 +192,13 @@ pub struct ContactDuplicateCandidate {
     pub reason: String,
 }
 
+/// A bounded window of duplicate contact pairs and the complete pair count.
+#[derive(Debug, Clone, Serialize)]
+pub struct ContactDuplicatePage {
+    pub candidates: Vec<ContactDuplicateCandidate>,
+    pub total: u64,
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // CRUD
 // ─────────────────────────────────────────────────────────────────────────────
@@ -225,51 +234,44 @@ pub fn create_contact(
     notes: &str,
     device_id: &str,
 ) -> CrmResult<Contact> {
-    let id = new_uuid();
-    let now = now_iso8601();
-    let (legacy_org_id, organization_id) = resolve_organization_link(conn, org_id)?;
+    with_indexed_contact_write(conn, |conn| {
+        let id = new_uuid();
+        let now = now_iso8601();
+        let (legacy_org_id, organization_id) = resolve_organization_link(conn, org_id)?;
 
-    conn.execute(
-        r#"
-        INSERT INTO contacts
-            (id, contact_type, first_name, last_name, org_name, email, phone,
-             address, city, country, org_id, organization_id, notes,
-             created_at, updated_at, device_id)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
-        "#,
-        params![
-            id,
-            contact_type,
-            first_name,
-            last_name,
-            org_name,
-            email,
-            phone,
-            address,
-            city,
-            country,
-            legacy_org_id,
-            organization_id,
-            notes,
-            now,
-            now,
-            device_id
-        ],
-    )?;
+        conn.execute(
+            r#"
+            INSERT INTO contacts
+                (id, contact_type, first_name, last_name, org_name, email, phone,
+                 address, city, country, org_id, organization_id, notes,
+                 created_at, updated_at, device_id)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+            "#,
+            params![
+                id,
+                contact_type,
+                first_name,
+                last_name,
+                org_name,
+                email,
+                phone,
+                address,
+                city,
+                country,
+                legacy_org_id,
+                organization_id,
+                notes,
+                now,
+                now,
+                device_id
+            ],
+        )?;
 
-    // Keep FTS5 in sync.
-    conn.execute(
-        r#"
-        INSERT INTO contacts_fts (rowid, first_name, last_name, org_name, email, phone)
-        SELECT rowid, first_name, last_name, org_name, email, phone
-        FROM contacts WHERE id = ?1
-        "#,
-        params![id],
-    )?;
+        insert_contact_fts(conn, &id)?;
+        log::debug!("Created contact id={}", id);
 
-    log::debug!("Created contact id={}", id);
-
-    get_contact(conn, &id)
+        get_contact(conn, &id)
+    })
 }
 
 /// Retrieves a single contact by its UUID.
@@ -302,6 +304,22 @@ pub fn get_contact(conn: &Connection, id: &str) -> CrmResult<Contact> {
         })?;
 
     Ok(contact)
+}
+
+/// Lists every active contact in export order, including legacy organizations.
+pub(crate) fn list_all_active_contacts(conn: &Connection) -> CrmResult<Vec<Contact>> {
+    let mut stmt = conn.prepare(
+        r#"
+        SELECT id, contact_type, first_name, last_name, org_name, email, phone,
+               address, city, country, org_id, organization_id, notes, created_at, updated_at,
+               deleted_at, device_id, lifecycle, owner
+        FROM contacts
+        WHERE deleted_at IS NULL
+        ORDER BY first_name ASC, id ASC
+        "#,
+    )?;
+    let rows = stmt.query_map([], row_to_contact)?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
 /// Lists contacts with optional pagination, sorting, and filtering.
@@ -390,7 +408,7 @@ pub fn list_contacts(
             )
           )
           AND (?8 = 0 OR LOWER(TRIM(COALESCE(c.owner, ''))) = LOWER(TRIM(?9)))
-        ORDER BY c.{} {}
+        ORDER BY c.{} {}, c.id ASC
         LIMIT ?10 OFFSET ?11
         "#,
         safe_sort_by, safe_sort_dir
@@ -406,23 +424,21 @@ pub fn list_contacts(
         .map(|q| format!("%{}%", q.trim()))
         .unwrap_or_else(|| "%%".to_string());
 
-    let total: u32 = conn
-        .query_row(
-            sql_count,
-            params![
-                if apply_type_filter { 1 } else { 0 },
-                filter_type,
-                if apply_lifecycle_filter { 1 } else { 0 },
-                filter_lifecycle,
-                if apply_custom_filter { 1 } else { 0 },
-                custom_field_def_id,
-                custom_field_query,
-                if apply_owner_filter { 1 } else { 0 },
-                filter_owner,
-            ],
-            |row| row.get(0),
-        )
-        .unwrap_or(0);
+    let total: u32 = conn.query_row(
+        sql_count,
+        params![
+            if apply_type_filter { 1 } else { 0 },
+            filter_type,
+            if apply_lifecycle_filter { 1 } else { 0 },
+            filter_lifecycle,
+            if apply_custom_filter { 1 } else { 0 },
+            custom_field_def_id,
+            custom_field_query,
+            if apply_owner_filter { 1 } else { 0 },
+            filter_owner,
+        ],
+        |row| row.get(0),
+    )?;
 
     let mut stmt = conn.prepare(&sql_list)?;
     let rows = stmt.query_map(
@@ -484,50 +500,75 @@ pub fn update_contact(
     organization_id: Option<Option<&str>>,
     notes: Option<&str>,
 ) -> CrmResult<Contact> {
-    // Fetch current to apply partial updates.
-    let current = get_contact(conn, id)?;
-    let now = now_iso8601();
+    with_indexed_contact_write(conn, |conn| {
+        let current = get_contact(conn, id)?;
+        let now = now_iso8601();
+        let first_name = first_name.unwrap_or(&current.first_name);
+        let last_name = last_name.unwrap_or(&current.last_name);
+        let org_name = org_name.unwrap_or(&current.org_name);
+        let email = email.unwrap_or(&current.email);
+        let phone = phone.unwrap_or(&current.phone);
+        let indexed_fields_changed = first_name != current.first_name
+            || last_name != current.last_name
+            || org_name != current.org_name
+            || email != current.email
+            || phone != current.phone;
+        if indexed_fields_changed {
+            // External-content FTS5 must delete using the exact old indexed values.
+            conn.execute(
+                r#"
+                INSERT INTO contacts_fts
+                    (contacts_fts, rowid, first_name, last_name, org_name, email, phone)
+                SELECT 'delete', rowid, first_name, last_name, org_name, email, phone
+                FROM contacts WHERE id = ?1
+                "#,
+                params![id],
+            )?;
+        }
 
-    conn.execute(
-        r#"
-        UPDATE contacts SET
-            contact_type = ?1,
-            first_name   = ?2,
-            last_name    = ?3,
-            org_name     = ?4,
-            email        = ?5,
-            phone        = ?6,
-            address      = ?7,
-            city         = ?8,
-            country      = ?9,
-            org_id       = ?10,
-            organization_id = ?11,
-            notes        = ?12,
-            updated_at   = ?13
-        WHERE id = ?14 AND deleted_at IS NULL
-        "#,
-        params![
-            contact_type.unwrap_or(&current.contact_type),
-            first_name.unwrap_or(&current.first_name),
-            last_name.unwrap_or(&current.last_name),
-            org_name.unwrap_or(&current.org_name),
-            email.unwrap_or(&current.email),
-            phone.unwrap_or(&current.phone),
-            address.unwrap_or(&current.address),
-            city.unwrap_or(&current.city),
-            country.unwrap_or(&current.country),
-            org_id.unwrap_or(current.org_id.as_deref()),
-            organization_id.unwrap_or(current.organization_id.as_deref()),
-            notes.unwrap_or(&current.notes),
-            now,
-            id
-        ],
-    )?;
+        conn.execute(
+            r#"
+            UPDATE contacts SET
+                contact_type = ?1,
+                first_name   = ?2,
+                last_name    = ?3,
+                org_name     = ?4,
+                email        = ?5,
+                phone        = ?6,
+                address      = ?7,
+                city         = ?8,
+                country      = ?9,
+                org_id       = ?10,
+                organization_id = ?11,
+                notes        = ?12,
+                updated_at   = ?13
+            WHERE id = ?14 AND deleted_at IS NULL
+            "#,
+            params![
+                contact_type.unwrap_or(&current.contact_type),
+                first_name,
+                last_name,
+                org_name,
+                email,
+                phone,
+                address.unwrap_or(&current.address),
+                city.unwrap_or(&current.city),
+                country.unwrap_or(&current.country),
+                org_id.unwrap_or(current.org_id.as_deref()),
+                organization_id.unwrap_or(current.organization_id.as_deref()),
+                notes.unwrap_or(&current.notes),
+                now,
+                id
+            ],
+        )?;
 
-    rebuild_contacts_fts(conn)?;
+        if indexed_fields_changed {
+            insert_contact_fts(conn, id)?;
+        }
 
-    log::debug!("Updated contact id={}", id);
-    get_contact(conn, id)
+        log::debug!("Updated contact id={}", id);
+        get_contact(conn, id)
+    })
 }
 
 /// Sets a person contact's lifecycle to `"lead"` or `"customer"`.
@@ -600,40 +641,25 @@ pub fn link_contact_to_organization(
     organization_id: Option<&str>,
     organization_name: Option<&str>,
 ) -> CrmResult<Contact> {
-    let current = get_contact(conn, contact_id)?;
-    let now = now_iso8601();
-    let next_org_name = organization_name.unwrap_or(&current.org_name);
     let (legacy_org_id, normalized_organization_id) =
         resolve_organization_link(conn, organization_id)?;
 
-    let changed = conn.execute(
-        r#"
-        UPDATE contacts SET
-            org_id          = ?1,
-            organization_id = ?2,
-            org_name        = ?3,
-            updated_at      = ?4
-        WHERE id = ?5 AND deleted_at IS NULL
-        "#,
-        params![
-            legacy_org_id,
-            normalized_organization_id,
-            next_org_name,
-            now,
-            contact_id
-        ],
-    )?;
-
-    if changed == 0 {
-        return Err(CrmError::NotFound(format!(
-            "Contact '{}' not found",
-            contact_id
-        )));
-    }
-
-    rebuild_contacts_fts(conn)?;
-
-    get_contact(conn, contact_id)
+    update_contact(
+        conn,
+        contact_id,
+        None,
+        None,
+        None,
+        organization_name,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(legacy_org_id),
+        Some(normalized_organization_id),
+        None,
+    )
 }
 
 fn resolve_organization_link<'a>(
@@ -676,7 +702,45 @@ fn resolve_organization_link<'a>(
     Ok((legacy_org_id, Some(organization_id)))
 }
 
-fn rebuild_contacts_fts(conn: &Connection) -> CrmResult<()> {
+fn with_indexed_contact_write<T>(
+    conn: &Connection,
+    write: impl FnOnce(&Connection) -> CrmResult<T>,
+) -> CrmResult<T> {
+    // Public storage callers can catch a failed edit and commit their outer
+    // transaction. The old FTS posting must survive that failure too. Use a
+    // nested savepoint because this API accepts a shared connection reference.
+    struct IndexedWrite<'a>(&'a Connection, bool);
+    impl Drop for IndexedWrite<'_> {
+        fn drop(&mut self) {
+            if !self.1 && !self.0.is_autocommit() {
+                let _ = self
+                    .0
+                    .execute_batch("ROLLBACK TO crm_contact_write; RELEASE crm_contact_write");
+            }
+        }
+    }
+
+    conn.execute_batch("SAVEPOINT crm_contact_write")?;
+    let mut guard = IndexedWrite(conn, false);
+    let result = write(conn)?;
+    conn.execute_batch("RELEASE crm_contact_write")?;
+    guard.1 = true;
+    Ok(result)
+}
+
+fn insert_contact_fts(conn: &Connection, id: &str) -> CrmResult<()> {
+    conn.execute(
+        r#"
+        INSERT INTO contacts_fts (rowid, first_name, last_name, org_name, email, phone)
+        SELECT rowid, first_name, last_name, org_name, email, phone
+        FROM contacts WHERE id = ?1
+        "#,
+        params![id],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn rebuild_contacts_fts(conn: &Connection) -> CrmResult<()> {
     conn.execute(
         "INSERT INTO contacts_fts(contacts_fts) VALUES('rebuild')",
         [],
@@ -707,8 +771,6 @@ pub fn soft_delete_contact(conn: &Connection, id: &str) -> CrmResult<()> {
         )));
     }
 
-    rebuild_contacts_fts(conn)?;
-
     log::info!("Soft-deleted contact id={}", id);
     Ok(())
 }
@@ -732,8 +794,6 @@ pub fn restore_contact(conn: &Connection, id: &str) -> CrmResult<Contact> {
             id
         )));
     }
-
-    rebuild_contacts_fts(conn)?;
 
     log::info!("Restored contact id={}", id);
     get_contact(conn, id)
@@ -807,6 +867,67 @@ pub fn find_active_contacts_by_phone(conn: &Connection, phone: &str) -> CrmResul
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
+const CONTACT_DUPLICATE_MEMBERS_SQL: &str = r#"
+    SELECT id, TRIM(email), TRIM(phone),
+           COALESCE(
+               NULLIF(TRIM(CASE
+                   WHEN contact_type = 'organization' THEN org_name
+                   ELSE first_name || ' ' || last_name
+               END), ''),
+               NULLIF(TRIM(email), ''),
+               NULLIF(TRIM(phone), ''),
+               id
+           )
+    FROM contacts
+    WHERE deleted_at IS NULL
+      AND (TRIM(email) <> '' OR TRIM(phone) <> '')
+    ORDER BY created_at, id
+"#;
+
+struct ContactDuplicateMember {
+    id: String,
+    email: String,
+    phone: String,
+    label: String,
+    age_order: usize,
+}
+
+#[derive(Clone, Copy)]
+enum ContactDuplicateField {
+    Email,
+    Phone,
+}
+
+impl ContactDuplicateField {
+    fn value(self, member: &ContactDuplicateMember) -> &str {
+        match self {
+            Self::Email => &member.email,
+            Self::Phone => &member.phone,
+        }
+    }
+
+    fn describe(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Email => ("email", "Same email address"),
+            Self::Phone => ("phone", "Same phone number"),
+        }
+    }
+
+    fn exclude_matched_emails<'a>(self, members: &[&'a ContactDuplicateMember]) -> EmailAges<'a> {
+        let mut ages = HashMap::<_, Vec<_>>::new();
+        if matches!(self, Self::Phone) {
+            for member in members.iter().filter(|member| !member.email.is_empty()) {
+                ages.entry(member.email.as_str())
+                    .or_default()
+                    .push(member.age_order);
+            }
+        }
+        ages
+    }
+}
+
+type EmailAges<'a> = HashMap<&'a str, Vec<usize>>;
+
 /// Finds active contact duplicate pairs by exact trimmed email or phone matches.
 ///
 /// The older contact is returned as the default merge target. If a pair matches
@@ -814,107 +935,164 @@ pub fn find_active_contacts_by_phone(conn: &Connection, phone: &str) -> CrmResul
 pub fn find_active_contact_duplicate_candidates(
     conn: &Connection,
 ) -> CrmResult<Vec<ContactDuplicateCandidate>> {
-    let mut stmt = conn.prepare(
-        r#"
-        SELECT
-            source.id AS source_id,
-            COALESCE(
-                NULLIF(TRIM(CASE
-                    WHEN source.contact_type = 'organization' THEN source.org_name
-                    ELSE source.first_name || ' ' || source.last_name
-                END), ''),
-                NULLIF(TRIM(source.email), ''),
-                NULLIF(TRIM(source.phone), ''),
-                source.id
-            ) AS source_display_label,
-            target.id AS target_id,
-            COALESCE(
-                NULLIF(TRIM(CASE
-                    WHEN target.contact_type = 'organization' THEN target.org_name
-                    ELSE target.first_name || ' ' || target.last_name
-                END), ''),
-                NULLIF(TRIM(target.email), ''),
-                NULLIF(TRIM(target.phone), ''),
-                target.id
-            ) AS target_display_label,
-            'email' AS match_type,
-            TRIM(source.email) AS matched_value
-        FROM contacts source
-        INNER JOIN contacts target
-            ON TRIM(source.email) = TRIM(target.email)
-           AND (
-                target.created_at < source.created_at
-                OR (target.created_at = source.created_at AND target.id < source.id)
-           )
-        WHERE source.deleted_at IS NULL
-          AND target.deleted_at IS NULL
-          AND TRIM(source.email) <> ''
+    Ok(collect_contact_duplicate_page(conn, 0, usize::MAX)?.candidates)
+}
 
-        UNION ALL
+/// Finds an ordered slice of duplicate pairs and counts the pairs outside it.
+pub fn find_active_contact_duplicate_page(
+    conn: &Connection,
+    offset: u64,
+    limit: u32,
+) -> CrmResult<ContactDuplicatePage> {
+    if !(1..=100).contains(&limit) {
+        return Err(CrmError::InvalidInput(
+            "Duplicate page limit must be between 1 and 100".to_owned(),
+        ));
+    }
+    collect_contact_duplicate_page(conn, offset, limit as usize)
+}
 
-        SELECT
-            source.id AS source_id,
-            COALESCE(
-                NULLIF(TRIM(CASE
-                    WHEN source.contact_type = 'organization' THEN source.org_name
-                    ELSE source.first_name || ' ' || source.last_name
-                END), ''),
-                NULLIF(TRIM(source.email), ''),
-                NULLIF(TRIM(source.phone), ''),
-                source.id
-            ) AS source_display_label,
-            target.id AS target_id,
-            COALESCE(
-                NULLIF(TRIM(CASE
-                    WHEN target.contact_type = 'organization' THEN target.org_name
-                    ELSE target.first_name || ' ' || target.last_name
-                END), ''),
-                NULLIF(TRIM(target.email), ''),
-                NULLIF(TRIM(target.phone), ''),
-                target.id
-            ) AS target_display_label,
-            'phone' AS match_type,
-            TRIM(source.phone) AS matched_value
-        FROM contacts source
-        INNER JOIN contacts target
-            ON TRIM(source.phone) = TRIM(target.phone)
-           AND (
-                target.created_at < source.created_at
-                OR (target.created_at = source.created_at AND target.id < source.id)
-           )
-        WHERE source.deleted_at IS NULL
-          AND target.deleted_at IS NULL
-          AND TRIM(source.phone) <> ''
-          AND NOT (
-              TRIM(source.email) <> ''
-              AND TRIM(source.email) = TRIM(target.email)
-          )
+fn collect_contact_duplicate_page(
+    conn: &Connection,
+    mut offset: u64,
+    limit: usize,
+) -> CrmResult<ContactDuplicatePage> {
+    let mut stmt = conn.prepare(CONTACT_DUPLICATE_MEMBERS_SQL)?;
+    let mut rows = stmt.query([])?;
+    let mut members = Vec::new();
+    while let Some(row) = rows.next()? {
+        members.push(ContactDuplicateMember {
+            id: row.get(0)?,
+            email: row.get(1)?,
+            phone: row.get(2)?,
+            label: row.get(3)?,
+            age_order: members.len(),
+        });
+    }
 
-        ORDER BY match_type, matched_value, target_display_label, source_display_label
-        "#,
-    )?;
+    let mut page = ContactDuplicatePage {
+        candidates: Vec::new(),
+        total: 0,
+    };
+    for field in [ContactDuplicateField::Email, ContactDuplicateField::Phone] {
+        let mut by_value: Vec<_> = members
+            .iter()
+            .filter(|member| !field.value(member).is_empty())
+            .collect();
+        by_value.sort_unstable_by_key(|member| (field.value(member), member.age_order));
+        for group in by_value
+            .chunk_by(|a, b| field.value(a) == field.value(b))
+            .filter(|group| group.len() > 1)
+        {
+            let excluded_emails = field.exclude_matched_emails(group);
+            let excluded_pairs: u64 = excluded_emails
+                .values()
+                .map(|ages| pair_count(ages.len()))
+                .sum();
+            let pairs = pair_count(group.len()) - excluded_pairs;
+            page.total += pairs;
+            if offset >= pairs {
+                offset -= pairs;
+            } else if page.candidates.len() < limit {
+                append_contact_duplicate_group(
+                    field,
+                    field.value(group[0]),
+                    group,
+                    &excluded_emails,
+                    &mut offset,
+                    limit,
+                    &mut page.candidates,
+                );
+            }
+        }
+    }
+    Ok(page)
+}
 
-    let rows = stmt.query_map([], |row| {
-        let match_type: String = row.get(4)?;
-        let matched_value: String = row.get(5)?;
-        let reason = match match_type.as_str() {
-            "email" => format!("Same email address: {}", matched_value),
-            "phone" => format!("Same phone number: {}", matched_value),
-            _ => format!("Same contact field: {}", matched_value),
-        };
+fn pair_count(size: usize) -> u64 {
+    let size = size as u64;
+    size * size.saturating_sub(1) / 2
+}
 
-        Ok(ContactDuplicateCandidate {
-            source_id: row.get(0)?,
-            source_display_label: row.get(1)?,
-            target_id: row.get(2)?,
-            target_display_label: row.get(3)?,
-            match_type,
-            matched_value,
-            reason,
-        })
-    })?;
+fn excluded_email_ages<'a>(
+    excluded_emails: &'a EmailAges<'_>,
+    member: &ContactDuplicateMember,
+) -> &'a [usize] {
+    excluded_emails
+        .get(member.email.as_str())
+        .map_or(&[], Vec::as_slice)
+}
 
-    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+fn append_contact_duplicate_group(
+    field: ContactDuplicateField,
+    value: &str,
+    group: &[&ContactDuplicateMember],
+    excluded_emails: &EmailAges<'_>,
+    offset: &mut u64,
+    limit: usize,
+    candidates: &mut Vec<ContactDuplicateCandidate>,
+) {
+    // Count each target's newer partners so an entire target label can be skipped.
+    let mut target_labels = BTreeMap::<_, (u64, Vec<_>)>::new();
+    for (index, target) in group.iter().enumerate() {
+        let email_ages = excluded_email_ages(excluded_emails, target);
+        let excluded =
+            email_ages.len() - email_ages.partition_point(|age| *age <= target.age_order);
+        let pairs = group.len() - index - 1 - excluded;
+        if pairs != 0 {
+            let entry = target_labels.entry(target.label.as_str()).or_default();
+            entry.0 += pairs as u64;
+            entry.1.push(*target);
+        }
+    }
+    let mut sources = group.to_vec();
+    sources.sort_unstable_by_key(|source| (source.label.as_str(), source.id.as_str()));
+    let (match_type, reason) = field.describe();
+
+    for (pairs, targets) in target_labels.into_values() {
+        if *offset >= pairs {
+            *offset -= pairs;
+            continue;
+        }
+        let target_email_ages = field.exclude_matched_emails(&targets);
+        let mut targets_by_id = targets.clone();
+        targets_by_id.sort_unstable_by_key(|target| target.id.as_str());
+
+        // The labels keep their previous order. IDs break ties within equal labels.
+        for source in &sources {
+            let older = targets.partition_point(|target| target.age_order < source.age_order);
+            let email_ages = excluded_email_ages(&target_email_ages, source);
+            let excluded = email_ages.partition_point(|age| *age < source.age_order);
+            let pairs = (older - excluded) as u64;
+            if *offset >= pairs {
+                *offset -= pairs;
+                continue;
+            }
+            for target in &targets_by_id {
+                if target.age_order >= source.age_order
+                    || (!email_ages.is_empty() && target.email == source.email)
+                {
+                    continue;
+                }
+                if *offset != 0 {
+                    *offset -= 1;
+                    continue;
+                }
+                candidates.push(ContactDuplicateCandidate {
+                    source_id: source.id.clone(),
+                    source_display_label: source.label.clone(),
+                    target_id: target.id.clone(),
+                    target_display_label: target.label.clone(),
+                    match_type: match_type.to_owned(),
+                    matched_value: value.to_owned(),
+                    reason: format!("{reason}: {value}"),
+                });
+                if candidates.len() == limit {
+                    return;
+                }
+            }
+        }
+    }
 }
 
 /// Finds active contacts with an exact case-insensitive first/last name match.
@@ -980,9 +1158,8 @@ fn search_contacts_paged(
         .map(|q| format!("%{}%", q.trim()))
         .unwrap_or_else(|| "%%".to_string());
 
-    let total: u32 = conn
-        .query_row(
-            r#"
+    let total: u32 = conn.query_row(
+        r#"
             SELECT COUNT(*)
             FROM contacts c
             INNER JOIN contacts_fts fts ON c.rowid = fts.rowid
@@ -1001,21 +1178,20 @@ fn search_contacts_paged(
               )
               AND (?9 = 0 OR LOWER(TRIM(COALESCE(c.owner, ''))) = LOWER(TRIM(?10)))
             "#,
-            params![
-                fts_query,
-                if apply_type_filter { 1 } else { 0 },
-                filter_type,
-                if apply_lifecycle_filter { 1 } else { 0 },
-                filter_lifecycle,
-                if apply_custom_filter { 1 } else { 0 },
-                custom_field_def_id,
-                custom_field_query,
-                if apply_owner_filter { 1 } else { 0 },
-                filter_owner,
-            ],
-            |row| row.get(0),
-        )
-        .unwrap_or(0);
+        params![
+            fts_query,
+            if apply_type_filter { 1 } else { 0 },
+            filter_type,
+            if apply_lifecycle_filter { 1 } else { 0 },
+            filter_lifecycle,
+            if apply_custom_filter { 1 } else { 0 },
+            custom_field_def_id,
+            custom_field_query,
+            if apply_owner_filter { 1 } else { 0 },
+            filter_owner,
+        ],
+        |row| row.get(0),
+    )?;
 
     let mut stmt = conn.prepare(
         r#"
@@ -1116,5 +1292,63 @@ fn sanitize_sort_column<'a>(col: &'a str, default: &'a str) -> &'a str {
         "first_name" | "last_name" | "org_name" | "email" | "phone" | "city" | "country"
         | "created_at" | "updated_at" | "contact_type" | "lifecycle" | "owner" => col,
         _ => default,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, time::Instant};
+
+    use rusqlite::StatementStatus;
+
+    use super::{find_active_contact_duplicate_page, new_uuid, CONTACT_DUPLICATE_MEMBERS_SQL};
+    use crate::storage::Database;
+
+    #[test]
+    fn duplicate_lookup_avoids_quadratic_work_for_ten_thousand_unique_contacts() {
+        const CONTACTS: u32 = 10_000;
+        const MAX_VM_STEPS: i32 = 5_000_000;
+        let directory = std::env::temp_dir().join(format!("900crm-duplicate-load-{}", new_uuid()));
+        let db = Database::new(&directory).unwrap();
+        let conn = &db.conn;
+        conn.execute(
+            "WITH RECURSIVE numbers(i) AS (
+                 SELECT 1 UNION ALL SELECT i + 1 FROM numbers WHERE i < ?1
+             )
+             INSERT INTO contacts (id, first_name, email, phone, created_at, updated_at)
+             SELECT printf('contact-%05d', i), 'Synthetic contact',
+                    printf(' contact-%05d@example.test ', i), printf(' 555-%05d ', i),
+                    '2026-02-01', '2026-02-01'
+             FROM numbers",
+            [CONTACTS],
+        )
+        .unwrap();
+
+        let start = Instant::now();
+        let page = find_active_contact_duplicate_page(conn, 0, 100).unwrap();
+        let elapsed = start.elapsed();
+        assert_eq!(page.total, 0);
+        assert!(page.candidates.is_empty());
+
+        let mut stmt = conn.prepare(CONTACT_DUPLICATE_MEMBERS_SQL).unwrap();
+        let mut count = 0;
+        {
+            let mut rows = stmt.query([]).unwrap();
+            while rows.next().unwrap().is_some() {
+                count += 1;
+            }
+        }
+        assert_eq!(count, CONTACTS);
+        let steps = stmt.get_status(StatementStatus::VmStep);
+        println!(
+            "Duplicate lookup for {CONTACTS} unique contacts took {elapsed:.3?} and {steps} VM steps"
+        );
+        assert!(
+            steps < MAX_VM_STEPS,
+            "duplicate lookup took {steps} VM steps"
+        );
+        drop(stmt);
+        drop(db);
+        fs::remove_dir_all(directory).unwrap();
     }
 }

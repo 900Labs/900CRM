@@ -28,9 +28,16 @@ if (args.has('help') || args.has('h')) {
 const rootPackage = readJson(path.join(repoRoot, 'package.json'));
 const tauriConfig =
   readOptionalJson(path.join(repoRoot, 'apps', 'desktop', 'src-tauri', 'tauri.conf.json')) ?? {};
+if (args.has('check-release-version')) {
+  checkReleaseVersion(stringArg('release-version'));
+  process.exit(0);
+}
+
+const sampleMode = args.has('sample');
 const appName = stringArg('app-name') ?? tauriConfig.productName ?? rootPackage.name ?? '900CRM';
 const appVersion =
-  stringArg('app-version') ?? stringArg('release-version') ?? tauriConfig.version ?? rootPackage.version ?? '0.0.0';
+  stringArg('app-version') ?? (sampleMode ? stringArg('release-version') : undefined) ??
+  tauriConfig.version ?? rootPackage.version ?? '0.0.0';
 const appIdentifier = stringArg('app-identifier') ?? tauriConfig.identifier ?? 'unknown';
 const releaseVersion = stringArg('release-version') ?? appVersion;
 const platform = stringArg('platform') ?? process.env.RUNNER_OS?.toLowerCase() ?? process.platform;
@@ -40,7 +47,6 @@ const releaseTitle = stringArg('release-title') ?? `${appName} ${releaseVersion}
 const repository = stringArg('repository') ?? repositoryUrl(rootPackage.repository);
 const generatedAt = normalizeGeneratedAt(stringArg('generated-at') ?? process.env.SOURCE_DATE_EPOCH);
 const outDir = resolveFromRepo(stringArg('out-dir') ?? path.join('dist', 'release-assets', platform));
-const sampleMode = args.has('sample');
 const artifactDir = sampleMode ? createSampleArtifactDir(outDir) : resolveFromRepo(stringArg('artifact-dir') ?? defaultArtifactDir);
 const filePrefix = sanitizeFileName(`900CRM-${releaseVersion}-${platform}`);
 
@@ -58,11 +64,20 @@ if (artifactPaths.length === 0) {
 }
 
 const artifacts = [];
+const fileNames = new Set();
 for (const artifactPath of artifactPaths) {
   const relativePath = toPosixPath(path.relative(artifactDir, artifactPath));
+  const fileName = path.basename(artifactPath);
+  if (fileNames.has(fileName)) {
+    fail(`Duplicate release artifact basename: ${fileName}.`);
+  }
+  if (/[\\\r\n]/.test(fileName)) {
+    fail(`Release artifact name cannot be written to a checksum line: ${JSON.stringify(fileName)}.`);
+  }
+  fileNames.add(fileName);
   const stats = statSync(artifactPath);
   artifacts.push({
-    fileName: path.basename(artifactPath),
+    fileName,
     relativePath,
     kind: artifactKind(relativePath),
     sizeBytes: stats.size,
@@ -120,7 +135,7 @@ const metadata = {
 
 writeFileSync(
   path.join(outDir, checksumsFileName),
-  `${artifacts.map((artifact) => `${artifact.sha256}  ${artifact.relativePath}`).join('\n')}\n`
+  `${artifacts.map((artifact) => `${artifact.sha256}  ${artifact.fileName}`).join('\n')}\n`
 );
 writeJson(path.join(outDir, metadataFileName), metadata);
 writeJson(path.join(outDir, sbomFileName), sbom);
@@ -170,6 +185,7 @@ Options:
   --out-dir <dir>            Directory for generated metadata files. Defaults to dist/release-assets/<platform>.
   --platform <name>          Platform label, for example windows, macos, linux, or local.
   --release-version <value>  Release/package version label. Defaults to the Tauri app version.
+  --check-release-version    Check --release-version against the app's source manifests and exit.
   --release-title <value>    Human-readable release title. Defaults to "<app name> <release version>".
   --release-ref <value>      Git ref or tag name to record. Defaults to the current branch/ref when available.
   --release-sha <value>      Git commit SHA to record. Defaults to the current HEAD when available.
@@ -182,6 +198,32 @@ Examples:
   node scripts/generate-release-manifest.mjs --sample --out-dir /tmp/900crm-release-sample --platform local
   node scripts/generate-release-manifest.mjs --artifact-dir target/release/bundle --out-dir release-assets/linux --platform linux --release-version 1.0.0
 `);
+}
+
+function checkReleaseVersion(expectedVersion) {
+  if (!expectedVersion) {
+    fail('--check-release-version requires --release-version.');
+  }
+  const desktopPackagePath = 'apps/desktop/package.json';
+  const tauriConfigPath = 'apps/desktop/src-tauri/tauri.conf.json';
+  const cargoManifestPath = path.join(repoRoot, 'apps', 'desktop', 'src-tauri', 'Cargo.toml');
+  const cargoMetadata = JSON.parse(execFileSync('cargo', [
+    'metadata', '--offline', '--no-deps', '--format-version', '1', '--manifest-path', cargoManifestPath
+  ], { cwd: repoRoot, encoding: 'utf8' }));
+  const tauriPackage = cargoMetadata.packages.find((pkg) => path.normalize(pkg.manifest_path) === cargoManifestPath);
+  const sourceVersions = [
+    ['package.json', rootPackage.version],
+    [desktopPackagePath, readJson(path.join(repoRoot, desktopPackagePath)).version],
+    [tauriConfigPath, tauriConfig.version],
+    ['apps/desktop/src-tauri/Cargo.toml (workspace version)', tauriPackage?.version]
+  ];
+
+  for (const [file, version] of sourceVersions) {
+    if (version !== expectedVersion) {
+      fail(`Release version mismatch in ${file}: expected ${expectedVersion}, found ${version ?? 'no version'}.`);
+    }
+  }
+  console.log(`Release version ${expectedVersion} matches the app manifests.`);
 }
 
 function stringArg(name) {

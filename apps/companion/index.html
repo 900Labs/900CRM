@@ -1,0 +1,560 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'sha256-4Rn7X319uwNgej/NaJdgdiRo/bTYNrp1fTg0oUUyTFw='; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <title>900CRM Pocket</title>
+    <style>
+      :root {
+        font:
+          16px/1.5 system-ui,
+          -apple-system,
+          sans-serif;
+        color: #17233a;
+        background: #f2f5f8;
+        color-scheme: light;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+      }
+      header {
+        background: #10213b;
+        color: white;
+        padding: 22px max(20px, calc((100vw - 760px) / 2));
+      }
+      header p {
+        margin: 3px 0 0;
+        color: #cbd9ea;
+      }
+      .brand {
+        font-size: 0.8rem;
+        letter-spacing: 0.15em;
+        font-weight: 800;
+        color: #8ce5c0;
+      }
+      h1 {
+        font-size: 1.55rem;
+        line-height: 1.2;
+        margin: 0.35rem 0;
+      }
+      main {
+        max-width: 800px;
+        margin: auto;
+        padding: 20px;
+      }
+      section {
+        background: white;
+        border: 1px solid #dce5ec;
+        border-radius: 16px;
+        padding: 20px;
+        margin-bottom: 16px;
+        box-shadow: 0 6px 22px #10213b0b;
+      }
+      h2 {
+        font-size: 1.2rem;
+        margin: 0 0 0.5rem;
+      }
+      h3 {
+        margin: 0;
+        font-size: 1.05rem;
+      }
+      p {
+        margin: 0.5rem 0;
+      }
+      .hint {
+        color: #53647a;
+        font-size: 0.9rem;
+      }
+      .notice {
+        border-left: 4px solid #42a87e;
+        padding: 10px 12px;
+        background: #effaf4;
+      }
+      .warning {
+        border-left-color: #d58b23;
+        background: #fff7e7;
+      }
+      label {
+        display: block;
+        font-weight: 650;
+        margin: 12px 0 5px;
+      }
+      input,
+      textarea,
+      select,
+      button {
+        font: inherit;
+      }
+      input:not([type="file"]),
+      textarea,
+      select {
+        width: 100%;
+        border: 1px solid #aebdca;
+        border-radius: 8px;
+        padding: 10px;
+        background: white;
+        color: #17233a;
+      }
+      textarea {
+        resize: vertical;
+        min-height: 96px;
+      }
+      button,
+      .file-label {
+        display: inline-block;
+        border: 0;
+        border-radius: 9px;
+        padding: 10px 16px;
+        background: #135b46;
+        color: white;
+        font-weight: 700;
+        cursor: pointer;
+        margin: 8px 6px 0 0;
+      }
+      button.secondary {
+        background: #e8eef3;
+        color: #19344b;
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+      button:focus-visible,
+      input:focus-visible,
+      select:focus-visible,
+      textarea:focus-visible {
+        outline: 3px solid #178863;
+        outline-offset: 3px;
+      }
+      input[type="file"] {
+        max-width: 100%;
+      }
+      .contact {
+        padding: 15px 0;
+        border-top: 1px solid #e3eaf0;
+      }
+      .contact:first-child {
+        border-top: 0;
+      }
+      .contact ul {
+        padding-left: 20px;
+      }
+      .tag {
+        display: inline-block;
+        background: #e6f4ee;
+        color: #175942;
+        padding: 2px 8px;
+        border-radius: 30px;
+        font-size: 0.8rem;
+        font-weight: 700;
+      }
+      .row {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 12px;
+      }
+      .output {
+        font:
+          12px/1.4 ui-monospace,
+          monospace;
+        min-height: 110px;
+      }
+      .count {
+        color: #456151;
+        font-weight: 700;
+      }
+      details summary {
+        cursor: pointer;
+        font-weight: 700;
+      }
+      footer {
+        color: #65768a;
+        text-align: center;
+        padding: 0 20px 24px;
+        font-size: 0.85rem;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      @media (max-width: 480px) {
+        main {
+          padding: 12px;
+        }
+        section {
+          padding: 16px;
+        }
+        .row {
+          grid-template-columns: 1fr;
+          gap: 0;
+        }
+        header {
+          padding: 18px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="brand">900 LABS / 900CRM</div>
+      <h1>Pocket companion</h1>
+      <p>Your contacts and follow-ups, offline.</p>
+    </header>
+    <main>
+      <section aria-labelledby="load-heading">
+        <h2 id="load-heading">1. Open your pocket file</h2>
+        <p class="hint">
+          Transfer the JSON file from 900CRM to this device. Nothing is sent
+          online or stored on this device by this page.
+        </p>
+        <label for="file">Choose a JSON file</label
+        ><input id="file" type="file" accept="application/json,.json" />
+        <details>
+          <summary>Or paste JSON</summary>
+          <label for="paste">Pocket JSON</label
+          ><textarea id="paste" spellcheck="false"></textarea
+          ><button type="button" class="secondary" id="load-paste">
+            Open pasted JSON
+          </button>
+        </details>
+        <p id="status" role="status" aria-live="polite"></p>
+      </section>
+      <section id="workspace" hidden aria-labelledby="contacts-heading">
+        <h2 id="contacts-heading">2. Contacts &amp; open activities</h2>
+        <p class="hint">
+          Dates and activities reflect the file when it was exported.
+        </p>
+        <div id="contacts"></div>
+      </section>
+      <section id="entry" hidden aria-labelledby="entry-heading">
+        <h2 id="entry-heading">3. Record an interaction</h2>
+        <p class="hint">
+          Record completed calls, visits and messages. The time is added when
+          you save the entry.
+        </p>
+        <form id="log-form">
+          <label for="contact">Contact</label
+          ><select id="contact" required></select>
+          <div class="row">
+            <div>
+              <label for="type">Type</label
+              ><select id="type">
+                <option value="call">Call</option>
+                <option value="visit">Visit</option>
+                <option value="sms">SMS</option>
+                <option value="whatsapp">WhatsApp</option>
+              </select>
+            </div>
+            <div>
+              <label for="title">Title</label><input id="title" required />
+            </div>
+          </div>
+          <label for="notes"
+            >Notes
+            <span class="hint">(optional, up to 1,000 characters)</span></label
+          ><textarea id="notes"></textarea
+          ><button type="submit">Add completed interaction</button>
+        </form>
+        <p id="log-count" class="count" role="status"></p>
+        <ul id="log-list"></ul>
+      </section>
+      <section id="export" hidden aria-labelledby="export-heading">
+        <h2 id="export-heading">4. Save your return file</h2>
+        <p class="notice warning">
+          Entries are only in this page. Download or copy them before closing,
+          reloading, or opening another pocket file.
+        </p>
+        <button id="download" type="button">Download return JSON</button
+        ><button id="show-copy" type="button" class="secondary">
+          Show JSON to copy
+        </button>
+        <div id="copy-area" hidden>
+          <label for="output">Select and copy this return JSON</label
+          ><textarea
+            id="output"
+            class="output"
+            readonly
+            spellcheck="false"
+          ></textarea
+          ><button id="select-output" type="button" class="secondary">
+            Select all
+          </button>
+        </div>
+        <p id="export-status" role="status" aria-live="polite"></p>
+      </section>
+    </main>
+    <footer>900CRM Pocket · Works offline</footer>
+    <script>
+      (() => {
+        "use strict";
+        const $ = (id) => document.getElementById(id);
+        const MAX_BYTES = 256 * 1024;
+        const encoder = new TextEncoder();
+        let workspace = null;
+        let logs = [];
+        let dirty = false;
+        let loadRequest = 0;
+        const hasDraft = () => Boolean($("title").value || $("notes").value);
+        const hasUnsavedWork = () => dirty || hasDraft();
+        const message = (text) => {
+          $("status").textContent = text;
+        };
+        const size = (text) => encoder.encode(text).length;
+        const record = (v) =>
+          v !== null && typeof v === "object" && !Array.isArray(v);
+        const text = (v) => typeof v === "string";
+        function validate(v) {
+          if (
+            !record(v) ||
+            v.format !== "900crm-pocket-v1" ||
+            !text(v.workspaceId) ||
+            !v.workspaceId.trim() ||
+            !Array.isArray(v.contacts) ||
+            v.contacts.length > 25 ||
+            !Array.isArray(v.activities) ||
+            v.activities.length > 50
+          )
+            throw new Error("This is not a valid 900CRM pocket file.");
+          const ids = new Set();
+          const contacts = v.contacts.map((c) => {
+            if (
+              !record(c) ||
+              !text(c.id) ||
+              !c.id.trim() ||
+              ids.has(c.id) ||
+              !text(c.name) ||
+              !text(c.phone)
+            )
+              throw new Error("The contact list is invalid.");
+            ids.add(c.id);
+            return { id: c.id, name: c.name, phone: c.phone };
+          });
+          const activities = v.activities.map((a) => {
+            if (
+              !record(a) ||
+              !text(a.title) ||
+              !text(a.contactId) ||
+              !ids.has(a.contactId) ||
+              !(a.dueDate === null || text(a.dueDate))
+            )
+              throw new Error("The activity list is invalid.");
+            return {
+              title: a.title,
+              contactId: a.contactId,
+              dueDate: a.dueDate,
+            };
+          });
+          return { workspaceId: v.workspaceId, contacts, activities };
+        }
+        function node(tag, value) {
+          const el = document.createElement(tag);
+          el.textContent = value;
+          return el;
+        }
+        function render() {
+          $("contacts").replaceChildren();
+          $("contact").replaceChildren();
+          if (!workspace.contacts.length)
+            $("contacts").append(node("p", "No contacts in this file."));
+          for (const contact of workspace.contacts) {
+            const card = node("article", "");
+            card.className = "contact";
+            card.append(node("h3", contact.name || "(Unnamed contact)"));
+            if (contact.phone) card.append(node("p", contact.phone));
+            const items = workspace.activities.filter(
+              (a) => a.contactId === contact.id,
+            );
+            if (items.length) {
+              const list = node("ul", "");
+              for (const item of items)
+                list.append(
+                  node(
+                    "li",
+                    `${item.title}${item.dueDate ? ` — Due: ${item.dueDate}` : " — No due date"}`,
+                  ),
+                );
+              card.append(list);
+            } else card.append(node("p", "No open activities."));
+            $("contacts").append(card);
+            const option = node("option", contact.name || "(Unnamed contact)");
+            option.value = contact.id;
+            $("contact").append(option);
+          }
+          $("log-form").querySelector("button").disabled =
+            workspace.contacts.length === 0;
+          $("workspace").hidden = false;
+          $("entry").hidden = false;
+          $("export").hidden = false;
+          renderLogs();
+        }
+        function renderLogs() {
+          $("log-count").textContent = `${logs.length} / 50 interactions added`;
+          $("log-list").replaceChildren();
+          for (const log of logs) {
+            const contact = workspace.contacts.find(
+              (c) => c.id === log.contactId,
+            );
+            $("log-list").append(
+              node(
+                "li",
+                `${log.type.toUpperCase()} · ${contact?.name || "(Unnamed contact)"} · ${log.title}`,
+              ),
+            );
+          }
+          $("copy-area").hidden = true;
+          $("export-status").textContent = "";
+        }
+        function load(raw) {
+          try {
+            if (size(raw) > MAX_BYTES)
+              throw new Error("File is too large. The limit is 256 KiB.");
+            const next = validate(JSON.parse(raw));
+            if (
+              hasUnsavedWork() &&
+              !window.confirm(
+                "Opening another file will discard interactions and draft text. Add your draft and save the return file first. Continue?",
+              )
+            )
+              return;
+            workspace = next;
+            logs = [];
+            dirty = false;
+            $("log-form").reset();
+            render();
+            message(
+              `Opened ${next.contacts.length} contacts and ${next.activities.length} activities.`,
+            );
+          } catch (error) {
+            message(
+              error instanceof SyntaxError
+                ? "Could not read JSON. Check the file and try again."
+                : error.message,
+            );
+          }
+        }
+        $("file").addEventListener("change", async (event) => {
+          const input = event.currentTarget;
+          const file = input.files?.[0];
+          input.value = "";
+          if (!file) return;
+          const request = ++loadRequest;
+          if (file.size > MAX_BYTES) {
+            message("File is too large. The limit is 256 KiB.");
+            return;
+          }
+          try {
+            const content = await file.text();
+            if (request === loadRequest) load(content);
+          } catch {
+            if (request === loadRequest)
+              message("Could not read this file. Try the paste option.");
+          }
+        });
+        $("load-paste").addEventListener("click", () => {
+          ++loadRequest;
+          load($("paste").value);
+        });
+        function uuid() {
+          const bytes = new Uint8Array(16);
+          crypto.getRandomValues(bytes);
+          bytes[6] = (bytes[6] & 15) | 64;
+          bytes[8] = (bytes[8] & 63) | 128;
+          const h = Array.from(bytes, (b) =>
+            b.toString(16).padStart(2, "0"),
+          ).join("");
+          return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+        }
+        function output(nextLogs = logs) {
+          return JSON.stringify({
+            format: "900crm-pocket-logs-v1",
+            workspaceId: workspace.workspaceId,
+            logs: nextLogs,
+          });
+        }
+        $("log-form").addEventListener("submit", (event) => {
+          event.preventDefault();
+          const title = $("title").value.trim();
+          const notes = $("notes").value;
+          const control = /[\u0000-\u001f\u007f-\u009f]/;
+          const invalidNotes =
+            /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
+          if (
+            !workspace ||
+            !title ||
+            Array.from(title).length > 120 ||
+            control.test(title) ||
+            Array.from(notes).length > 1000 ||
+            invalidNotes.test(notes) ||
+            !workspace.contacts.some((c) => c.id === $("contact").value) ||
+            !["call", "visit", "sms", "whatsapp"].includes($("type").value)
+          ) {
+            message("Check the interaction details.");
+            return;
+          }
+          if (logs.length >= 50) {
+            message(
+              "The return file can contain at most 50 interactions. Save these before starting a new file.",
+            );
+            return;
+          }
+          const log = {
+            id: uuid(),
+            contactId: $("contact").value,
+            type: $("type").value,
+            title,
+            notes,
+            at: new Date().toISOString(),
+          };
+          if (size(output([...logs, log])) > MAX_BYTES) {
+            message("The return file has reached the 256 KiB limit.");
+            return;
+          }
+          logs.push(log);
+          dirty = true;
+          $("title").value = "";
+          $("notes").value = "";
+          renderLogs();
+          message("Interaction added. Save the return file before leaving.");
+        });
+        $("download").addEventListener("click", () => {
+          const blob = new Blob([output()], { type: "application/json" });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = "900crm-pocket-logs.json";
+          document.body.append(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 10000);
+          // A download can be cancelled or fail outside the page, so keep the exit warning.
+          $("export-status").textContent =
+            "Download requested. Check that the file was saved.";
+        });
+        $("show-copy").addEventListener("click", () => {
+          $("output").value = output();
+          $("copy-area").hidden = false;
+          $("output").focus();
+          $("output").select();
+          $("export-status").textContent =
+            "Copy the selected JSON and save it somewhere safe.";
+        });
+        $("select-output").addEventListener("click", () => {
+          $("output").focus();
+          $("output").select();
+        });
+        window.addEventListener("beforeunload", (event) => {
+          if (hasUnsavedWork()) {
+            event.preventDefault();
+            event.returnValue = "";
+          }
+        });
+      })();
+    </script>
+  </body>
+</html>

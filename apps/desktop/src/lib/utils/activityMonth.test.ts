@@ -49,4 +49,18 @@ describe('activity month', () => {
     expect(month.weeks.flat().find((day) => day.date === '2026-08-01')?.inMonth).toBe(true);
     expect(month.unscheduled.map((item) => item.id)).toEqual(['open']);
   });
+
+  it('places a local midnight on the new month and a late log on the previous month', () => {
+    const month = buildActivityMonth([
+      activity({ id: 'day-only', dueDate: '2026-08-01' }),
+      activity({ id: 'late', type: 'whatsapp', dueDate: new Date('2026-07-31T23:59:00').toISOString() }),
+      activity({ id: 'midnight', type: 'sms', dueDate: new Date('2026-08-01T00:00:00').toISOString() }),
+    ], startOfMonth(NOW), NOW);
+    const days = month.weeks.flat();
+
+    expect(days.find((day) => day.date === '2026-07-31')?.activities.map((item) => item.id))
+      .toEqual(['late']);
+    expect(days.find((day) => day.date === '2026-08-01')?.activities.map((item) => item.id))
+      .toEqual(['day-only', 'midnight']);
+  });
 });

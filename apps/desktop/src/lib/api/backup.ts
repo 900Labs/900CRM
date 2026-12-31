@@ -11,6 +11,7 @@ export interface LocalBackupMetadata {
   schema_version: number;
   device_id: string;
   database_file: string;
+  encrypted: boolean;
 }
 
 export interface LocalBackup {
@@ -33,28 +34,37 @@ export interface LocalRestoreResult {
   metadata: LocalBackupMetadata;
 }
 
-export async function createLocalBackup(backupDir: string): Promise<LocalBackup> {
+export async function createLocalBackup(grantId: string, passphrase?: string): Promise<LocalBackup> {
   return invoke<LocalBackup>('create_local_backup', {
-    backup_dir: backupDir,
+    grant_id: grantId,
+    ...(passphrase ? { passphrase } : {}),
   });
 }
 
-export async function validateLocalBackup(backupDir: string): Promise<LocalBackupValidation> {
+export async function validateLocalBackup(grantId: string, passphrase?: string): Promise<LocalBackupValidation> {
   return invoke<LocalBackupValidation>('validate_local_backup', {
-    backup_dir: backupDir,
+    grant_id: grantId,
+    ...(passphrase ? { passphrase } : {}),
   });
 }
 
 export async function restoreLocalBackupToAppData(
-  backupDir: string,
+  grantId: string,
   confirmDestructiveRestore: true,
+  passphrase?: string,
 ): Promise<LocalRestoreResult> {
   if (confirmDestructiveRestore !== true) {
     throw new Error('Local restore requires explicit destructive confirmation.');
   }
 
   return invoke<LocalRestoreResult>('restore_local_backup_to_app_data', {
-    backup_dir: backupDir,
+    grant_id: grantId,
     confirm_destructive_restore: true,
+    ...(passphrase ? { passphrase } : {}),
   });
+}
+
+export function isBackupPassphraseError(error: unknown): boolean {
+  const reason = error instanceof Error ? error.message : error;
+  return reason === 'backup_passphrase_required' || reason === 'backup_passphrase_rejected';
 }

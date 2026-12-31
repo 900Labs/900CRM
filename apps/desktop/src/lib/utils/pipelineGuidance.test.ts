@@ -4,7 +4,9 @@ import type { Deal } from '$lib/api/deals';
 import {
   dealStageAgeDays,
   derivePipelineGuidance,
+  isActivityOverdue,
   nextDealActivity,
+  sortDealsByNextActivity,
   weightedForecastValue,
 } from '$lib/utils/pipelineGuidance';
 
@@ -80,6 +82,82 @@ describe('pipeline guidance', () => {
     });
 
     expect(nextDealActivity([later, completed, earlier], NOW)?.id).toBe('earlier');
+  });
+
+  it('keeps stable due-time ties and falls back to the most recently updated unscheduled activity', () => {
+    const dated = activity({ id: 'first-dated', dueDate: '2026-07-10T09:00:00Z' });
+    const sameDue = activity({ id: 'same-due', dueDate: '2026-07-10T09:00:00Z', updatedAt: '2026-07-08T10:00:00Z' });
+    const newerUnscheduled = activity({ id: 'newer', updatedAt: '2026-07-07T10:00:00Z' });
+    const olderUnscheduled = activity({ id: 'older', updatedAt: 'invalid', createdAt: '2026-07-06T10:00:00Z' });
+    expect(nextDealActivity([newerUnscheduled, dated, sameDue], NOW)?.id).toBe('first-dated');
+    expect(nextDealActivity([olderUnscheduled, newerUnscheduled], NOW)?.id).toBe('newer');
+  });
+
+  it('surfaces a missed call even when the same deal has an all-day task today', () => {
+    const now = new Date(2026, 6, 8, 10);
+    const allDay = activity({ id: 'all-day', dueDate: '2026-07-08' });
+    const call = activity({ id: 'call', type: 'call', dueDate: new Date(2026, 6, 8, 9).toISOString() });
+    expect(derivePipelineGuidance({ deal: deal({}), activities: [allDay, call], now }))
+      .toMatchObject({ state: 'overdue', nextActivity: { id: 'call' } });
+    expect(nextDealActivity([{ ...call, status: 'completed' }, allDay], now)).toBe(allDay);
+  });
+
+  // Spring and fall clock changes in New York and Stockholm.
+  it.each(['2026-03-08', '2026-11-01', '2026-03-29', '2026-10-25'])(
+    'ranks the all-day task between a late appointment and the next local midnight on %s',
+    (date) => {
+      const late = new Date(date + 'T23:59:00');
+      const midnight = new Date(late.getFullYear(), late.getMonth(), late.getDate() + 1);
+      const rows = [
+        activity({ id: 'tomorrow', dueDate: midnight.toISOString() }),
+        activity({ id: 'all-day', dueDate: date }),
+        activity({ id: 'tonight', dueDate: late.toISOString() }),
+      ];
+      expect(nextDealActivity(rows)?.id).toBe('tonight');
+      expect(nextDealActivity(rows.slice(0, 2))?.id).toBe('all-day');
+      const stage = rows.map(({ id }) => deal({ id }));
+      const guidance = Object.fromEntries(stage.map((record, index) => [
+        record.id,
+        derivePipelineGuidance({ deal: record, activities: [rows[index]], now: late }),
+      ]));
+      expect(sortDealsByNextActivity(stage, guidance).map(({ id }) => id))
+        .toEqual(['tonight', 'all-day', 'tomorrow']);
+    },
+  );
+
+  it('orders pending follow-ups across local midnight and leaves the original stage untouched', () => {
+    const beforeMidnight = new Date(2026, 6, 7, 23, 45).toISOString();
+    const afterMidnight = new Date(2026, 6, 8, 0, 15).toISOString();
+    const byId: Record<string, Activity[]> = {
+      completed: [activity({ status: 'completed', dueDate: '2000-01-01' })],
+      later: [activity({ dueDate: afterMidnight })],
+      noActivity: [],
+      undated: [activity({})],
+      dateOnly: [activity({ dueDate: '2026-07-08' })],
+      invalid: [activity({ dueDate: 'not-a-date' })],
+      earliest: [activity({ dueDate: afterMidnight }), activity({ dueDate: beforeMidnight })],
+      tied: [activity({ dueDate: afterMidnight })],
+    };
+    const stage = Object.keys(byId).map((id) => deal({ id }));
+    const guidance = Object.fromEntries(stage.map((record) => [
+      record.id,
+      derivePipelineGuidance({ deal: record, activities: byId[record.id], now: NOW }),
+    ]));
+    const ordered = sortDealsByNextActivity(stage, guidance);
+    expect(ordered.map((item) => item.id)).toEqual([
+      'earliest', 'later', 'tied', 'dateOnly', 'undated', 'invalid', 'completed', 'noActivity',
+    ]);
+    expect(stage.map((item) => item.id)).toEqual(Object.keys(byId));
+  });
+
+  it('uses the local date for all-day follow-ups and the actual time for timed follow-ups', () => {
+    const now = new Date(2026, 6, 8, 23, 30);
+    const elapsedTime = new Date(2026, 6, 8, 22, 30).toISOString();
+    const futureTime = new Date(2026, 6, 8, 23, 59).toISOString();
+    expect(isActivityOverdue(activity({ dueDate: '2026-07-08' }), now)).toBe(false);
+    expect(isActivityOverdue(activity({ dueDate: elapsedTime }), now)).toBe(true);
+    expect(isActivityOverdue(activity({ dueDate: futureTime }), now)).toBe(false);
+    expect(isActivityOverdue(activity({ dueDate: elapsedTime, status: 'completed' }), now)).toBe(false);
   });
 
   it('flags open deals without activity as needing follow-up', () => {

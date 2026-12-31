@@ -19,7 +19,10 @@ use crate::storage::search::{
     self as search_storage, ActivitySearchRecord, ContactSearchRecord, DealSearchRecord,
     NoteSearchRecord, OrganizationSearchRecord, TagSearchRecord,
 };
-use crate::utils::errors::CrmResult;
+use crate::utils::{
+    datetime::{parse_date_only, parse_due_datetime},
+    errors::CrmResult,
+};
 
 const DEFAULT_SEARCH_LIMIT: u32 = 30;
 const MAX_SEARCH_LIMIT: u32 = 100;
@@ -172,12 +175,17 @@ fn deal_record_to_result(record: DealSearchRecord) -> SearchResult {
 }
 
 fn activity_record_to_result(record: ActivitySearchRecord) -> SearchResult {
-    let subtitle = match record.due_date {
-        Some(d) => format!(
-            "{} — due {}",
-            record.activity_type,
-            d.chars().take(10).collect::<String>()
-        ),
+    let due_date = record.due_date.as_deref().and_then(|due| {
+        let due = due.trim();
+        if due.len() == 10 {
+            return parse_date_only(due).ok();
+        }
+        parse_due_datetime(due)
+            .ok()
+            .map(|instant| instant.with_timezone(&chrono::Local).date_naive())
+    });
+    let subtitle = match due_date {
+        Some(due_date) => format!("{} — due {}", record.activity_type, due_date),
         None => record.activity_type,
     };
 

@@ -1,7 +1,7 @@
 # Privacy
 
 Date: 2026-06-24
-Last updated: 2026-08-13
+Last updated: 2026-12-27
 
 900CRM is designed as an offline-first desktop CRM. This document describes the
 current privacy behavior and caveats. It is not a legal privacy policy for a
@@ -32,31 +32,51 @@ data directory. It contains CRM data such as contacts, organizations, deals,
 activities, notes, tags, custom fields, settings, audit log entries, sync
 changelog entries, proposed actions, and external-client readiness records.
 
+The database also holds quotes, deal stage history and saved follow-up rule choices.
+The app calculates suggestions locally. Confirming one creates a linked task
+and an audit entry. The duplicate rule compares contact details on the device.
+Backups include these records and settings.
+
 Settings are stored in the same local SQLite database. Optional email settings
-store host, port, username, and from-address strings only. Mailbox passwords
-are not collected in the current UI and leftover password values are cleared
-on settings load. 900CRM does not add application-level encryption for
-settings today.
+store hosts, ports and a From address. Previously saved usernames can be
+cleared. The settings API rejects mailbox passwords. Mail and calendar
+actions use credentials in memory for the request. When the database
+upgrades to schema 16, the migration removes both legacy password settings and
+clears their values in audit and sync history. This also applies to the private
+copy of an older backup during restore.
+
+Earlier backups and exported audit files remain unchanged and may contain
+these values. Treat them as sensitive. The migration does not guarantee
+forensic erasure of storage or encrypt the remaining data.
+
+New workspaces start unencrypted. [Workspace protection](WORKSPACE_PROTECTION.md)
+offers SQLCipher for the database and an independent desktop app lock using the
+operating system credential store. The app lock alone leaves the file readable.
 
 ## Backups And Exports
 
 Local backups and exports are user-controlled files.
 
-- Local backups contain a SQLite database snapshot and metadata.
+- Local backups inherit workspace encryption or use a separate backup passphrase. Metadata, including a device ID, stays readable.
 - Automatic pre-import backups are local backup folders created under app data
   before supported desktop CSV, mapped CSV, or JSON imports write rows.
-- CSV exports contain plain CSV data for the selected entity type.
+- CSV and JSON exports, printed quotes and PDFs remain readable.
+- [Folder transfers](FOLDER_MERGE.md) contain readable CRM records. Export requires explicit consent. Anyone with access to the chosen folder can read them.
 - 900CRM does not upload backups or exports.
-- 900CRM does not encrypt backups or exports.
-- Anyone with filesystem access to those files may be able to read CRM data.
 
 Store backups and exports only in locations appropriate for the sensitivity of
 the data. Use operating-system disk encryption or encrypted external storage
 when local data at rest needs stronger protection.
 
-The desktop Settings Data Management surface displays this disclosure before
-export and backup actions. The warning is informational only; it does not add
-encryption or block the local workflows.
+## Pocket files
+
+The [offline phone page](SLICE_8.md#take-selected-contacts-with-you) has no
+network client or automatic draft storage. The exported JSON includes a local
+workspace identifier, contact IDs, display names, phone numbers, activity
+titles and due dates or times. Return files include log IDs, contact IDs,
+timestamps, types, titles and notes. Both files are unencrypted. Clipboard
+tools, synced folders or backups can retain copies. Use trusted devices and
+remove the files and clipboard contents when finished.
 
 ## Optional Network Touchpoints
 
@@ -64,16 +84,30 @@ The core CRM workflow has no cloud dependency. A few optional or development
 paths can use networking when the user or developer initiates them:
 
 - The development server uses a local dev URL during development builds.
-- Optional email connection tests can make DNS and TCP connection attempts to
-  user-entered SMTP or IMAP endpoints. Private, loopback, link-local, CGNAT,
-  and IPv4-mapped forms of those ranges are rejected.
-- Local email compose opens the system mail client with a `mailto:` URL; the
-  system mail client is outside 900CRM.
-- The updater plugin is compiled in and configured against the public GitHub
-  Releases `latest.json` URL. The Settings update control is hidden until a
-  signed public release exists. No launch-time update poll runs.
-- Sync settings and sync status placeholders exist, but real sync transport is
-  not implemented in the current app.
+- After you enable email integration, Test Connection can resolve an entered
+  hostname and open a TCP connection on SMTP ports 25, 465 or 587 or IMAP
+  ports 143 or 993. The app rejects the connection if any returned address
+  fails its public-address checks.
+- After opt-in, an IMAP request signs in over TLS on port 993 and reads up
+  to five recent Inbox headers. An SMTP request sends your reviewed sender,
+  recipient, subject and message over TLS on port 465. Each request sends
+  login credentials to the selected host. Inbox previews and outbound
+  drafts are temporary. Sending does not create a CRM activity.
+- CalDAV publication sends credentials, an event identifier derived from
+  the activity ID, the title and scheduling data to the chosen HTTPS
+  calendar. Activity notes and linked records are omitted.
+- Your provider sees connection information and may retain messages or
+  events according to its own policies. A request can still finish if you
+  leave Settings. Check the provider before retrying an uncertain result.
+- Local email compose opens the system mail client with a `mailto:` URL.
+  That client operates outside 900CRM.
+- In [signed Windows and Linux builds](SIGNED_RELEASES.md), **Check for updates**
+  requests the public GitHub Releases feed. **Download update** fetches the
+  installer from GitHub and verifies its signature. These requests expose normal
+  connection information such as the IP address to the download service. They
+  do not include CRM records. No background check runs. Canceling during a
+  download discards the result when the request finishes.
+- Transfers use the local folder you choose. If another program synchronizes that folder, it may copy the transfer file elsewhere. 900CRM provides no automatic network sync.
 
 No optional email test performs credential login. The current test checks
 reachability and may read a short server banner from plaintext ports.
@@ -111,9 +145,6 @@ boundary.
 
 900CRM does not currently provide:
 
-- application-level database encryption;
-- an app lock or per-user app password;
-- encrypted backups;
 - encrypted CSV exports;
 - token or secret storage for MCP;
 - active sync credential management.

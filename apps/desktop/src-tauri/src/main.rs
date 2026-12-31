@@ -35,9 +35,44 @@
 
 use ninehundredcrm_lib::run;
 
-/// Application entry point.
-///
-/// Delegates immediately to [`run`] in the library crate.
+// Leave allocator policy to an administrator or a launcher that chose one.
+#[cfg(any(test, all(target_os = "linux", target_env = "gnu")))]
+fn allocator_override(key: &std::ffi::OsStr, value: &std::ffi::OsStr) -> bool {
+    key.as_encoded_bytes().starts_with(b"MALLOC_")
+        || (key == "GLIBC_TUNABLES"
+            && value
+                .as_encoded_bytes()
+                .split(|&byte| byte == b':')
+                .any(|setting| setting.starts_with(b"glibc.malloc.")))
+}
+
 fn main() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    if !std::env::vars_os().any(|(key, value)| allocator_override(&key, &value)) {
+        // Avoid retaining large temporary buffers as glibc raises its adaptive
+        // mmap threshold. This affects only the desktop process.
+        // SAFETY: set a supported integer parameter before starting any workers.
+        // A rejected hint leaves normal allocation behavior in place.
+        unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, 256 * 1024) };
+    }
     run();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::allocator_override;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn respects_existing_allocator_settings() {
+        let configured =
+            |key: &str, value: &str| allocator_override(OsStr::new(key), OsStr::new(value));
+        assert!(configured("MALLOC_MMAP_THRESHOLD_", "131072"));
+        assert!(configured(
+            "GLIBC_TUNABLES",
+            "glibc.cpu.hwcaps=-AVX:glibc.malloc.trim_threshold=0"
+        ));
+        assert!(!configured("GLIBC_TUNABLES", "glibc.cpu.hwcaps=-AVX"));
+        assert!(!configured("LANG", "C.UTF-8"));
+    }
 }

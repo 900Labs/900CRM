@@ -1,0 +1,22 @@
+{
+  "app": {
+    "security": {
+      "capabilities": [
+        "default",
+        {
+          "identifier": "signed-updates",
+          "description": "Manual update checks and confirmed installation from the main window.",
+          "platforms": ["windows", "linux"],
+          "windows": ["main"],
+          "local": true,
+          "permissions": [
+            "updater:allow-check",
+            "updater:allow-download",
+            "updater:allow-install",
+            "process:allow-restart"
+          ]
+        }
+      ]
+    }
+  }
+}

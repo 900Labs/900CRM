@@ -20,11 +20,8 @@ export function localDayKey(date: Date): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
-export function localDayStart(date: Date): number {
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
-}
-
 const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
+const CLOCK_FORMAT: Intl.DateTimeFormatOptions = { hour: 'numeric', minute: '2-digit' };
 
 export function parseActivityDue(value: string | null | undefined): ParsedActivityDue | null {
   if (!value) {
@@ -36,11 +33,12 @@ export function parseActivityDue(value: string | null | undefined): ParsedActivi
     return null;
   }
 
-  const dateOnly = DATE_ONLY.exec(trimmed);
-  if (dateOnly) {
-    const [, year, month, day] = dateOnly;
-    const at = new Date(Number(year), Number(month) - 1, Number(day)).getTime();
-    return { kind: 'date', at, dateKey: trimmed };
+  if (DATE_ONLY.test(trimmed)) {
+    const calendarDate = new Date(`${trimmed}T00:00:00Z`);
+    if (Number.isNaN(calendarDate.getTime()) || calendarDate.toISOString().slice(0, 10) !== trimmed) {
+      return null;
+    }
+    return { kind: 'date', at: new Date(`${trimmed}T00:00:00`).getTime(), dateKey: trimmed };
   }
 
   const parsed = new Date(trimmed);
@@ -70,7 +68,7 @@ export function isActivityOverdue(
   }
 
   if (due.kind === 'date') {
-    return due.at < localDayStart(now);
+    return due.dateKey < localDayKey(now);
   }
 
   return due.at < now.getTime();
@@ -122,6 +120,27 @@ export function combineDueDateAndTime(date: string, time: string): string | null
   return new Date(year, month - 1, day, Number(hour), Number(minute), 0, 0).toISOString();
 }
 
+/** Moves a due value to another local calendar day, preserving the local clock time. */
+export function moveActivityDueDate(dueDate: string | null, date: string): string | null {
+  if (!DATE_ONLY.test(date)) return null;
+
+  const due = parseActivityDue(dueDate);
+  if (due?.kind !== 'datetime') return date;
+  if (due.dateKey === date) return dueDate;
+
+  const original = new Date(due.at);
+  const [year, month, day] = date.split('-').map(Number);
+  return new Date(
+    year,
+    month - 1,
+    day,
+    original.getHours(),
+    original.getMinutes(),
+    original.getSeconds(),
+    original.getMilliseconds(),
+  ).toISOString();
+}
+
 export function formatActivityDue(
   dueDate: string | null | undefined,
   locale = 'en-US',
@@ -131,25 +150,43 @@ export function formatActivityDue(
     return '';
   }
 
-  const date = new Date(due.at);
   if (due.kind === 'date') {
     try {
-      return date.toLocaleDateString(locale, { month: 'short', day: 'numeric', year: 'numeric' });
+      return new Date(`${due.dateKey}T00:00:00Z`).toLocaleDateString(locale, {
+        timeZone: 'UTC',
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      });
     } catch {
       return due.dateKey;
     }
   }
 
   try {
-    return date.toLocaleString(locale, {
+    return new Date(due.at).toLocaleString(locale, {
       month: 'short',
       day: 'numeric',
       year: 'numeric',
-      hour: 'numeric',
-      minute: '2-digit',
+      ...CLOCK_FORMAT,
     });
   } catch {
     return dueDate ?? '';
+  }
+}
+
+export function formatActivityDueTime(
+  dueDate: string | null | undefined,
+  locale = 'en-US',
+): string {
+  const due = parseActivityDue(dueDate);
+  if (due?.kind !== 'datetime') return '';
+
+  const date = new Date(due.at);
+  try {
+    return date.toLocaleTimeString(locale, CLOCK_FORMAT);
+  } catch {
+    return date.toLocaleTimeString('en-US', CLOCK_FORMAT);
   }
 }
 

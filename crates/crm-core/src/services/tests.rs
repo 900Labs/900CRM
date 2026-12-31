@@ -524,15 +524,55 @@ fn failed_confirmed_restore_removes_temporary_restore_file() {
 }
 
 #[test]
+fn activity_writes_normalize_timed_due_dates_without_changing_calendar_dates() {
+    let (mut core, path) = open_test_core();
+    let activity = core
+        .create_activity(
+            "call".to_string(),
+            "Normalize due date".to_string(),
+            None,
+            Some("2026-03-08T23:15:30.125-07:00".to_string()),
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        activity.due_date.as_deref(),
+        Some("2026-03-09T06:15:30.125Z")
+    );
+
+    let updated = core
+        .update_activity(
+            &activity.id,
+            None,
+            None,
+            None,
+            Some(Some("2026-03-08".to_string())),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(updated.due_date.as_deref(), Some("2026-03-08"));
+    assert_eq!(
+        core.get_activity(&activity.id).unwrap().due_date,
+        updated.due_date
+    );
+
+    drop(core);
+    let _ = std::fs::remove_dir_all(path);
+}
+
+#[test]
 fn activity_stats_query_counts_completed_overdue_and_due_today() {
     let (mut core, path) = open_test_core();
-    let today = now_iso8601()[..10].to_string();
+    let today = crate::utils::datetime::local_today_ymd();
 
     core.create_activity(
         "task".to_string(),
         "Due today".to_string(),
         None,
-        Some(format!("{today}T23:59:59Z")),
+        Some(today),
         None,
         None,
     )
@@ -12207,6 +12247,67 @@ fn entity_links_store_http_urls_and_local_paths_without_copying_files() {
 }
 
 #[test]
+fn saved_views_reopen_and_update_desktop_owner_and_activity_filters() {
+    let (mut core, path) = open_test_core();
+    let mut cases = Vec::new();
+    for kind in ["contact", "organization", "deal", "report"] {
+        let view = core
+            .create_saved_view(
+                kind.into(),
+                "Queue".into(),
+                r#"{"owner":"  North  "}"#.into(),
+            )
+            .unwrap();
+        cases.push((
+            view,
+            r#"{"owner":"North"}"#.to_string(),
+            r#"{"owner":"South"}"#.to_string(),
+        ));
+    }
+    for kind in [
+        "task", "call", "meeting", "email", "visit", "whatsapp", "sms",
+    ] {
+        let filters = serde_json::json!({"type": kind}).to_string();
+        let updated = serde_json::json!({"type": kind, "status": "pending"}).to_string();
+        let view = core
+            .create_saved_view("activity".into(), kind.into(), filters.clone())
+            .unwrap();
+        cases.push((view, filters, updated));
+    }
+    drop(core);
+
+    let mut core = CrmCore::open(&path).unwrap();
+    for (view, original, updated) in &cases {
+        let saved = core.list_saved_views(view.entity_type.clone()).unwrap();
+        assert!(saved
+            .iter()
+            .any(|row| row.id == view.id && row.filters_json == *original));
+        core.update_saved_view(&view.id, view.name.clone(), updated.clone())
+            .unwrap();
+    }
+    drop(core);
+
+    let mut core = CrmCore::open(&path).unwrap();
+    for (view, _, updated) in cases {
+        let saved = core.list_saved_views(view.entity_type.clone()).unwrap();
+        assert!(saved
+            .iter()
+            .any(|row| row.id == view.id && row.filters_json == updated));
+        let invalid = if view.entity_type == "activity" {
+            r#"{"type":"unknown"}"#
+        } else {
+            r#"{"type":"visit"}"#
+        };
+        assert!(matches!(
+            core.update_saved_view(&view.id, view.name, invalid.into()),
+            Err(CrmError::InvalidInput(_))
+        ));
+    }
+    drop(core);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn saved_views_store_named_contact_filters() {
     let (mut core, path) = open_test_core();
 
@@ -12546,6 +12647,83 @@ fn merge_contacts_reassigns_related_records_and_soft_deletes_source() {
     assert_eq!(custom_values[0].field_def_id, field.id);
     assert_eq!(custom_values[0].value, "Gold");
 
+    drop(core);
+    let _ = std::fs::remove_dir_all(path);
+}
+
+#[test]
+fn tag_color_security_regression() {
+    let (mut core, path) = open_test_core();
+    let tag = core
+        .create_tag("Good".into(), Some("#aBc123".into()))
+        .unwrap();
+    for invalid in [
+        "red; color: red",
+        "#123456;display:none",
+        "#123",
+        "＃123456",
+        "#12345g",
+    ] {
+        assert!(core
+            .create_tag(format!("Bad {invalid}"), Some(invalid.into()))
+            .is_err());
+        assert!(core
+            .update_tag(&tag.id, None, Some(TagColorUpdate::Set(invalid.into())))
+            .is_err());
+    }
+    assert_eq!(core.get_tag(&tag.id).unwrap().color, "#aBc123");
+    drop(core);
+    let _ = std::fs::remove_dir_all(path);
+}
+
+#[test]
+fn tag_color_import_preflight_matches_import_for_csv_and_json() {
+    let (mut core, path) = open_test_core();
+    let csv = path.join("colors.csv");
+    let json = path.join("colors.json");
+    std::fs::write(
+        &csv,
+        "name,color\nCsvGood,#aBc123\nCsvBad,red;display:none\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &json,
+        r##"[{"name":"JsonGood","color":"#123456"},{"name":"JsonBad","color":"#123"}]"##,
+    )
+    .unwrap();
+    let valid_csv = path.join("valid-colors.csv");
+    let valid_json = path.join("valid-colors.json");
+    std::fs::write(&valid_csv, "name,color\nValid,#aBc123\nDefault,\n").unwrap();
+    std::fs::write(&valid_json, r##"[{"name":"Valid","color":"#123456"}]"##).unwrap();
+    assert!(core
+        .preflight_tag_definitions_csv_import(valid_csv.to_str().unwrap())
+        .is_ok());
+    assert!(core
+        .preflight_tag_definitions_json_import(valid_json.to_str().unwrap())
+        .is_ok());
+    for (file, is_json) in [(&csv, false), (&json, true)] {
+        let file = file.to_str().unwrap();
+        let preflight = if is_json {
+            core.preflight_tag_definitions_json_import(file)
+        } else {
+            core.preflight_tag_definitions_csv_import(file)
+        };
+        assert!(preflight.is_err(), "invalid color must fail preflight");
+        let result = if is_json {
+            core.import_tag_definitions_json(file)
+        } else {
+            core.import_tag_definitions_csv(file)
+        }
+        .unwrap();
+        assert_eq!(
+            (result.created, result.skipped, result.errors.len()),
+            (1, 1, 1)
+        );
+    }
+    let tags = core.list_tags().unwrap();
+    assert_eq!(tags.len(), 2);
+    assert!(tags.iter().any(|tag| tag.color == "#aBc123"));
+    assert!(tags.iter().any(|tag| tag.color == "#123456"));
     drop(core);
     let _ = std::fs::remove_dir_all(path);
 }

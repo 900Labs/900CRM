@@ -109,13 +109,6 @@ function normalizeNullable(value: string | null | undefined): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
-function hasOwn<T extends object, K extends PropertyKey>(
-  object: T,
-  key: K,
-): object is T & Record<K, unknown> {
-  return Object.prototype.hasOwnProperty.call(object, key);
-}
-
 function mapOrganization(organization: BackendOrganization): Organization {
   return {
     id: organization.id,
@@ -170,25 +163,27 @@ function createOrganizationArgs(data: CreateOrganizationPayload) {
 }
 
 function updateOrganizationArgs(id: string, data: UpdateOrganizationPayload) {
-  const args: Record<string, string | null> = { id };
+  const args: Record<string, string | null | boolean> = { id };
 
-  if (hasOwn(data, 'name')) {
-    args.name = normalizeRequired(String(data.name ?? ''));
+  if (data.name !== undefined) {
+    args.name = normalizeRequired(data.name);
   }
 
   for (const [frontendKey, backendKey] of Object.entries(nullableUpdateFieldMap) as [
     NullableOrganizationField,
     string,
   ][]) {
-    if (hasOwn(data, frontendKey)) {
-      args[backendKey] = normalizeNullable(data[frontendKey]);
+    const value = data[frontendKey];
+    if (value !== undefined) {
+      // The service normalizes a supplied blank string to SQL NULL.
+      args[backendKey] = normalizeNullable(value) ?? '';
     }
   }
 
-  if (hasOwn(data, 'owner')) {
+  if (data.owner !== undefined) {
     args.owner = normalizeNullable(data.owner);
     if (!args.owner) {
-      (args as Record<string, string | null | boolean>).reset_owner = true;
+      args.reset_owner = true;
     }
   }
 

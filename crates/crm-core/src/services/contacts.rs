@@ -3,11 +3,18 @@ use crate::crm_engine::contacts as contact_engine;
 use crate::result::CrmResult;
 use crate::storage::{
     self,
-    contacts::{Contact, ContactDuplicateCandidate, ContactListParams, ContactListResult},
+    contact_insights::ContactListInsights,
+    contacts::{
+        Contact, ContactDuplicateCandidate, ContactDuplicatePage, ContactListParams,
+        ContactListResult,
+    },
 };
 use crate::utils::errors::CrmError;
 
 use super::{record_audit_json, CrmCore};
+
+#[cfg(test)]
+mod tests;
 
 impl CrmCore {
     // Preserve the existing field-level service API used by Tauri command wiring.
@@ -77,7 +84,7 @@ impl CrmCore {
         contact_engine::validate_contact_for_create(&input)?;
 
         let device_id = self.device_id.clone();
-        let tx = self.db.conn.unchecked_transaction()?;
+        let tx = self.db.conn.savepoint()?;
         let contact = storage::contacts::create_contact(
             &tx,
             contact_type.as_deref().unwrap_or("person"),
@@ -138,6 +145,18 @@ impl CrmCore {
         storage::contacts::list_contacts(&self.db.conn, &params.unwrap_or_default())
     }
 
+    /// Reads a bounded page of activity relationships for the supplied contacts.
+    /// Open-deal contact IDs are included on the first page. Follow `next_cursor`
+    /// even when the page contains fewer pending rows than the requested limit.
+    pub fn list_contact_insights(
+        &self,
+        contact_ids: &[String],
+        cursor: Option<&str>,
+        limit: u32,
+    ) -> CrmResult<ContactListInsights> {
+        storage::contact_insights::list_contact_insights(&self.db.conn, contact_ids, cursor, limit)
+    }
+
     // Preserve the existing field-level service API used by Tauri command wiring.
     #[allow(clippy::too_many_arguments)]
     pub fn update_contact(
@@ -168,7 +187,7 @@ impl CrmCore {
 
         let before = storage::contacts::get_contact(&self.db.conn, id)?;
         let device_id = self.device_id.clone();
-        let tx = self.db.conn.unchecked_transaction()?;
+        let tx = self.db.conn.savepoint()?;
         let contact = storage::contacts::update_contact(
             &tx,
             id,
@@ -208,7 +227,7 @@ impl CrmCore {
     pub fn delete_contact(&mut self, id: &str) -> CrmResult<()> {
         let before = storage::contacts::get_contact(&self.db.conn, id)?;
         let device_id = self.device_id.clone();
-        let tx = self.db.conn.unchecked_transaction()?;
+        let tx = self.db.conn.savepoint()?;
         storage::contacts::soft_delete_contact(&tx, id)?;
         storage::sync::record_change(&tx, "contact", id, "__delete__", Some(id), None, &device_id)?;
         record_audit_json(
@@ -263,10 +282,18 @@ impl CrmCore {
         storage::contacts::find_active_contact_duplicate_candidates(&self.db.conn)
     }
 
+    pub fn list_contact_duplicate_page(
+        &self,
+        offset: u64,
+        limit: u32,
+    ) -> CrmResult<ContactDuplicatePage> {
+        storage::contacts::find_active_contact_duplicate_page(&self.db.conn, offset, limit)
+    }
+
     pub fn merge_contacts(&mut self, target_id: &str, source_id: &str) -> CrmResult<Contact> {
-        let before = storage::contacts::get_contact(&self.db.conn, target_id)?;
         let device_id = self.device_id.clone();
         let tx = self.db.conn.unchecked_transaction()?;
+        let before = storage::contacts::get_contact(&tx, target_id)?;
         let contact = contact_engine::merge_contacts(&tx, target_id, source_id, &device_id)?;
         record_audit_json(
             &tx,
@@ -285,7 +312,7 @@ impl CrmCore {
     pub fn set_contact_lifecycle(&mut self, id: &str, lifecycle: &str) -> CrmResult<Contact> {
         let before = storage::contacts::get_contact(&self.db.conn, id)?;
         let device_id = self.device_id.clone();
-        let tx = self.db.conn.unchecked_transaction()?;
+        let tx = self.db.conn.savepoint()?;
         let contact = storage::contacts::set_contact_lifecycle(&tx, id, lifecycle)?;
         if contact.lifecycle != before.lifecycle {
             storage::sync::record_change(

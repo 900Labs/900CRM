@@ -2,15 +2,16 @@
   /**
    * Pipeline.svelte — Kanban pipeline board for 900CRM.
    *
-   * Renders deal cards grouped by pipeline stage using the KanbanBoard
-   * component. Each column shows deal count and total value. Add deal
-   * button per column triggers addDeal modal with the stage pre-selected.
+   * Renders virtualized deal lists grouped by pipeline stage. Each column
+   * shows deal count and total value, with an Add Deal button for that stage.
    *
    * Drag-and-drop uses the native HTML5 drag API on this board.
    * Stage moves call dealStore.moveDealStage() with optimistic updates.
    */
 
+  import RecordConfirmation from '$lib/components/RecordConfirmation.svelte';
   import { t } from '$lib/i18n';
+  import { onDestroy, tick, untrack } from 'svelte';
   import { dealStore } from '$lib/stores/deals';
   import { activityStore } from '$lib/stores/activities';
   import { uiStore } from '$lib/stores/ui';
@@ -21,14 +22,12 @@
   import VirtualList from '$lib/components/VirtualList.svelte';
   import type { Organization } from '$lib/api/organizations';
   import {
-    filterActivitiesByRelationship,
+    groupActivitiesByDeal,
     loadActivityLinkIndex,
-    loadActivityRelationshipLookups,
     relationshipLabelsByActivityId,
     sortActivitiesForDetailTimeline,
     type ActivityLinkIndex,
     type ActivityRelationshipLabels,
-    type ActivityRelationshipLookups,
   } from '$lib/utils/activityRelationships';
   import {
     listCustomFieldDefinitions,
@@ -37,13 +36,13 @@
     type EntityTypeCustomFieldValue,
   } from '$lib/api/customFields';
   import { formatCurrency, formatPercent } from '$lib/utils/formatters';
-  import { sumByCurrency } from '$lib/utils/currency';
   import {
-    deriveDealRelationshipLabels,
+    contactDisplayName,
     loadDealRelationshipLookups,
   } from '$lib/utils/dealRelationships';
   import {
     derivePipelineGuidance,
+    sortDealsByNextActivity,
     type PipelineGuidance,
     type PipelineGuidanceTone,
   } from '$lib/utils/pipelineGuidance';
@@ -61,7 +60,6 @@
   import DealDetailDrawer from '$lib/components/DealDetailDrawer.svelte';
   import EmptyState from '$lib/components/EmptyState.svelte';
   import { navigateHash } from '$lib/utils/hashRouter';
-  import { matchesRecordOwner } from '$lib/utils/recordOwner';
   import {
     createSavedView,
     deleteSavedView,
@@ -90,20 +88,21 @@
   let customFieldsLoading = $state(true);
   let customFieldValuesLoading = $state(false);
   let customFieldFilterError = $state<string | null>(null);
-  let customFieldValueIndex = $state<Record<string, Record<string, string>>>({});
-  let relationshipContacts = $state<Contact[]>([]);
-  let relationshipOrganizations = $state<Organization[]>([]);
-  let allActivities = $state<Activity[]>([]);
-  let activityLinkIndex = $state<ActivityLinkIndex>({});
-  let activityRelationshipLookups = $state<ActivityRelationshipLookups>({
-    contacts: [],
-    organizations: [],
-    deals: [],
-  });
+  let customFieldValueIndex = $state.raw<Record<string, Record<string, string>>>({});
+  let customFieldValuesLoaded = false;
+  let customFieldValuesRequest: Promise<void> | null = null;
+  let customFieldValuesGeneration = 0;
+  let lastCustomFieldBoard: typeof dealStore.dealsByStage | null = null;
+  let lastCustomFieldModal: typeof uiStore.activeModal = null;
+  let relationshipContacts = $state.raw<Contact[]>([]);
+  let relationshipOrganizations = $state.raw<Organization[]>([]);
+  let allActivities = $state.raw<Activity[]>([]);
+  let activityLinkIndex = $state.raw<ActivityLinkIndex>({});
+  let activityContextRequest = 0;
   let activityContextReady = $state(false);
   let activityContextError = $state<string | null>(null);
   let dealActivitiesLoading = $state(false);
-  let selectedDeal = $state<Deal | null>(null);
+  let drawerReturnList: HTMLElement | null = null;
   let lastActivityRefreshVersion = $state(-1);
   let stageFollowUpSuggestion = $state<DealStageFollowUpSuggestion | null>(null);
   let pipelineBootstrapped = false;
@@ -111,6 +110,11 @@
   let suppressNextCardClick = false;
   let searchQuery = $state('');
   let ownerFilter = $state('');
+  let appliedSearch = $state('');
+  let appliedOwner = $state('');
+  let appliedCustomFieldQuery = $state('');
+  let filterFrame: number | undefined;
+  let sortOrder = $state<'default' | 'nextActivity'>('default');
   let attentionFilter = $state<'' | 'needsFollowUp' | 'stale' | 'overdue'>('');
   let savedViews = $state<SavedView[]>([]);
   let selectedViewId = $state('');
@@ -118,6 +122,33 @@
   let viewsLoading = $state(false);
   let viewsSaving = $state(false);
   let viewsError = $state<string | null>(null);
+
+  function cancelTextFilters() {
+    if (filterFrame !== undefined) cancelAnimationFrame(filterFrame);
+    filterFrame = undefined;
+  }
+
+  function applyTextFilters() {
+    cancelTextFilters();
+    appliedSearch = searchQuery;
+    appliedOwner = ownerFilter;
+    appliedCustomFieldQuery = customFieldQuery;
+    if (selectedCustomFieldDefId && appliedCustomFieldQuery.trim()) {
+      return ensureCustomFieldValueIndex();
+    }
+  }
+
+  function updateTextFilters(previous: string, value: string, event: Event) {
+    // Multiple keystrokes can arrive before the next paint on a slow board.
+    // Read the latest text once per frame without delaying bulk changes.
+    if (!value || (event as InputEvent).inputType === 'insertFromPaste' || Math.abs(value.length - previous.length) > 1) {
+      void applyTextFilters();
+    } else {
+      filterFrame ??= requestAnimationFrame(() => { void applyTextFilters(); });
+    }
+  }
+
+  onDestroy(cancelTextFilters);
 
   // ── Lifecycle ────────────────────────────────────────────────────────────────
 
@@ -127,19 +158,22 @@
     }
 
     pipelineBootstrapped = true;
-    void (async () => {
-      lastActivityRefreshVersion = activityStore.relationshipRefreshVersion;
+    void loadBoard();
+    void ensureRelationshipLookups();
+    void loadCustomFieldDefinitions();
+    void loadSavedViews();
+  });
+
+  async function loadBoard() {
+    try {
       await dealStore.loadPipelineBoard();
-      await Promise.all([
-        ensureRelationshipLookups(),
-        loadCustomFieldDefinitions(),
-        loadPipelineActivityContext(),
-        loadSavedViews(),
-      ]);
       lastActivityRefreshVersion = activityStore.relationshipRefreshVersion;
       pipelineBootstrapComplete = true;
-    })();
-  });
+      await loadPipelineActivityContext();
+    } catch (error) {
+      console.error('[Pipeline] Failed to load the board:', error);
+    }
+  }
 
   $effect(() => {
     if (!pipelineBootstrapComplete) {
@@ -153,7 +187,27 @@
 
     lastActivityRefreshVersion = version;
     if (version > 0) {
-      void loadPipelineActivityContext();
+      untrack(() => void loadPipelineActivityContext());
+    }
+  });
+
+  $effect(() => {
+    const board = dealStore.dealsByStage;
+    const modal = uiStore.activeModal;
+    const dealModalClosed = (lastCustomFieldModal === 'addDeal' || lastCustomFieldModal === 'editDeal') && modal === null;
+    const invalidated = lastCustomFieldBoard !== board || dealModalClosed;
+    lastCustomFieldBoard = board;
+    lastCustomFieldModal = modal;
+    if (invalidated) {
+      customFieldValuesGeneration += 1;
+      customFieldValuesLoaded = false;
+      customFieldValuesRequest = null;
+      customFieldValuesLoading = false;
+      untrack(() => {
+        if (modal !== 'addDeal' && modal !== 'editDeal' && selectedCustomFieldDefId && customFieldQuery.trim()) {
+          void ensureCustomFieldValueIndex();
+        }
+      });
     }
   });
 
@@ -207,7 +261,7 @@
       suppressNextCardClick = false;
     }, 0);
 
-    const movingDeal = allDeals.find((deal) => deal.id === id);
+    const movingDeal = dealsById.get(id);
     if (!movingDeal) return;
 
     await dealStore.moveDealStage(id, toStage);
@@ -221,7 +275,7 @@
 
     const suggestion = buildDealStageFollowUpSuggestion({
       deal: { ...movingDeal, stage: toStage },
-      activities: dealActivitiesById[id] ?? [],
+      activities: dealActivitiesById.get(id) ?? [],
       fromStage,
       toStage,
       activityContextReady,
@@ -245,6 +299,27 @@
     uiStore.openModal('addDeal', { stage });
   }
 
+  function handleBoardKeydown(event: KeyboardEvent) {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+
+    const board = event.currentTarget;
+    const target = event.target;
+    if (!(board instanceof HTMLElement) || !(target instanceof HTMLElement)) return;
+    const column = target.closest('.kanban-column');
+    if (!column || !target.matches('.btn-add-deal, .virtual-list, .deal-card')) return;
+
+    const rtl = getComputedStyle(board).direction === 'rtl';
+    const next = rtl ? event.key === 'ArrowLeft' : event.key === 'ArrowRight';
+    const adjacent = next ? column.nextElementSibling : column.previousElementSibling;
+    const button = adjacent?.querySelector<HTMLButtonElement>('.btn-add-deal');
+    event.preventDefault();
+    if (adjacent && button) {
+      button.focus({ preventScroll: true });
+      adjacent.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  }
+
   async function ensureRelationshipLookups() {
     try {
       const lookups = await loadDealRelationshipLookups();
@@ -257,29 +332,27 @@
   }
 
   async function loadPipelineActivityContext() {
+    const request = ++activityContextRequest;
     dealActivitiesLoading = true;
     activityContextReady = false;
     activityContextError = null;
     try {
-      const deals = Object.values(dealStore.dealsByStage).flat();
-      const activities = await listActivitiesForDeals(deals.map((deal) => deal.id));
+      const activities = await listActivitiesForDeals(allDeals.map((deal) => deal.id));
+      if (request !== activityContextRequest) return;
       const linkIndex = await loadActivityLinkIndex(activities.map((activity) => activity.id));
+      if (request !== activityContextRequest) return;
 
       allActivities = activities;
       activityLinkIndex = linkIndex;
       activityContextReady = true;
 
-      try {
-        activityRelationshipLookups = await loadActivityRelationshipLookups();
-      } catch (lookupErr) {
-        console.error('[Pipeline] Failed to load activity relationship labels:', lookupErr);
-      }
     } catch (err) {
+      if (request !== activityContextRequest) return;
       console.error('[Pipeline] Failed to load deal activity context:', err);
       activityContextError = t('deals.guidance.activityContextFailed');
       uiStore.toastError(activityContextError);
     } finally {
-      dealActivitiesLoading = false;
+      if (request === activityContextRequest) dealActivitiesLoading = false;
     }
   }
 
@@ -287,23 +360,34 @@
     customFieldsLoading = true;
     try {
       customFieldDefinitions = await listCustomFieldDefinitions('deal');
+    } catch (error) {
+      console.error('[Pipeline] Failed to load custom-field definitions:', error);
     } finally {
       customFieldsLoading = false;
     }
   }
 
-  async function ensureCustomFieldValueIndex() {
+  function ensureCustomFieldValueIndex(): Promise<void> | undefined {
+    if (customFieldValuesLoaded || customFieldValuesRequest) {
+      return customFieldValuesRequest ?? undefined;
+    }
+    const generation = customFieldValuesGeneration;
     customFieldValuesLoading = true;
     customFieldFilterError = null;
-    try {
-      const values = await listCustomFieldValuesForEntityType('deal');
+    customFieldValuesRequest = listCustomFieldValuesForEntityType('deal').then((values) => {
+      if (generation !== customFieldValuesGeneration) return;
       customFieldValueIndex = indexCustomFieldValues(values);
-    } catch (err) {
+      customFieldValuesLoaded = true;
+    }).catch((error: unknown) => {
+      if (generation !== customFieldValuesGeneration) return;
       customFieldFilterError = t('common.filterLoadFailed');
-      console.error('[Pipeline] Failed to load custom-field filter values:', err);
-    } finally {
+      console.error('[Pipeline] Failed to load custom-field filter values:', error);
+    }).finally(() => {
+      if (generation !== customFieldValuesGeneration) return;
+      customFieldValuesRequest = null;
       customFieldValuesLoading = false;
-    }
+    });
+    return customFieldValuesRequest;
   }
 
   function indexCustomFieldValues(values: EntityTypeCustomFieldValue[]): Record<string, Record<string, string>> {
@@ -312,30 +396,28 @@
       if (!index[value.field_def_id]) {
         index[value.field_def_id] = {};
       }
-      index[value.field_def_id][value.entity_id] = value.value;
+      index[value.field_def_id][value.entity_id] = value.value.toLowerCase();
     }
     return index;
   }
 
   async function handleCustomFieldDefinitionChange(event: Event) {
     selectedCustomFieldDefId = (event.target as HTMLSelectElement).value;
-    if (selectedCustomFieldDefId && customFieldQuery.trim()) {
-      await ensureCustomFieldValueIndex();
-    }
+    await applyTextFilters();
     syncSelectedView();
   }
 
-  async function handleCustomFieldQueryInput(event: Event) {
+  function handleCustomFieldQueryInput(event: Event) {
+    const previous = customFieldQuery;
     customFieldQuery = (event.target as HTMLInputElement).value;
-    if (selectedCustomFieldDefId && customFieldQuery.trim()) {
-      await ensureCustomFieldValueIndex();
-    }
+    updateTextFilters(previous, customFieldQuery, event);
     syncSelectedView();
   }
 
   function clearCustomFieldFilter() {
     selectedCustomFieldDefId = '';
     customFieldQuery = '';
+    applyTextFilters();
     syncSelectedView();
   }
 
@@ -375,9 +457,7 @@
     selectedCustomFieldDefId = view.filters.customFieldDefId ?? '';
     customFieldQuery = view.filters.customFieldQuery ?? '';
     attentionFilter = view.filters.attention ?? '';
-    if (selectedCustomFieldDefId && customFieldQuery.trim()) {
-      await ensureCustomFieldValueIndex();
-    }
+    await applyTextFilters();
   }
 
   function syncSelectedView(): void {
@@ -408,18 +488,20 @@
   }
 
   async function handleDeleteView(): Promise<void> {
-    if (!selectedView) {
+    if (!selectedView || viewsSaving) {
       return;
     }
-    if (!window.confirm(t('savedViews.confirmDelete', { name: selectedView.name }))) {
-      return;
-    }
+    const viewId = selectedView.id;
+    const viewName = selectedView.name;
     viewsSaving = true;
     viewsError = null;
     try {
-      await deleteSavedView(selectedView.id);
-      savedViews = savedViews.filter((view) => view.id !== selectedView.id);
-      selectedViewId = '';
+      if (!await recordConfirmation.ask(t('savedViews.confirmDelete', { name: viewName })) || selectedViewId !== viewId) {
+        return;
+      }
+      await deleteSavedView(viewId);
+      savedViews = savedViews.filter((item) => item.id !== viewId);
+      if (selectedViewId === viewId) selectedViewId = '';
     } catch (error) {
       viewsError = error instanceof Error ? error.message : t('savedViews.deleteFailed');
     } finally {
@@ -440,12 +522,16 @@
   }
 
   function handleSearchInput(event: Event): void {
+    const previous = searchQuery;
     searchQuery = (event.target as HTMLInputElement).value;
+    updateTextFilters(previous, searchQuery, event);
     syncSelectedView();
   }
 
   function handleOwnerFilterInput(event: Event): void {
+    const previous = ownerFilter;
     ownerFilter = (event.target as HTMLInputElement).value;
+    updateTextFilters(previous, ownerFilter, event);
     syncSelectedView();
   }
 
@@ -454,134 +540,116 @@
     syncSelectedView();
   }
 
-  function matchesSearch(deal: Deal): boolean {
-    const query = searchQuery.trim().toLowerCase();
-    if (!query) {
-      return true;
-    }
-    return deal.name.toLowerCase().includes(query);
-  }
-
-  function matchesOwner(deal: Deal): boolean {
-    return matchesRecordOwner(deal.owner, ownerFilter);
-  }
-
-  function matchesCustomField(dealId: string): boolean {
-    const query = customFieldQuery.trim().toLowerCase();
-    if (!selectedCustomFieldDefId || !query) {
-      return true;
-    }
-    if (customFieldValuesLoading || customFieldFilterError) {
-      return true;
-    }
-
-    const rawValue = customFieldValueIndex[selectedCustomFieldDefId]?.[dealId] ?? '';
-    return rawValue.toLowerCase().includes(query);
-  }
-
-  function matchesAttention(deal: Deal): boolean {
-    if (!attentionFilter) {
-      return true;
-    }
-    if (!activityContextReady || activityContextError) {
-      return true;
-    }
-    return guidanceByDealId[deal.id]?.state === attentionFilter;
-  }
-
   // ── Derived ─────────────────────────────────────────────────────────────────
 
   const allDeals = $derived.by(() =>
     DEAL_STAGES.flatMap((stage) => dealStore.dealsByStage[stage] ?? [])
   );
 
+  const dealsById = $derived(new Map(allDeals.map((deal) => [deal.id, deal])));
+  const selectedDeal = $derived(pipelineBootstrapComplete && dealId ? dealsById.get(dealId) ?? null : null);
+  const contactNamesById = $derived(new Map(relationshipContacts.map((contact) => [contact.id, contactDisplayName(contact)])));
+  const organizationNamesById = $derived(new Map(relationshipOrganizations.map((organization) => [organization.id, organization.name.trim()])));
+  const dealSearchTextById = $derived(new Map(allDeals.map((deal) => [deal.id, {
+    name: deal.name.toLowerCase(),
+    owner: deal.owner?.trim().toLowerCase() ?? '',
+  }])));
+
+  function relationshipsForDeal(deal: Deal) {
+    return {
+      primaryContactName: (deal.contactId ? contactNamesById.get(deal.contactId) : undefined) ?? deal.contactName,
+      organizationName: (deal.organizationId ? organizationNamesById.get(deal.organizationId) : undefined) || null,
+    };
+  }
+
   $effect(() => {
-    if (!pipelineBootstrapComplete || !dealId) {
-      return;
-    }
-
-    const deal = allDeals.find((item) => item.id === dealId);
-    if (deal && selectedDeal?.id !== deal.id) {
-      selectedDeal = deal;
-      dealStore.selectDeal(deal);
-    }
+    if (!pipelineBootstrapComplete) return;
+    dealStore.selectDeal(selectedDeal);
+    if (!selectedDeal) restoreDrawerFocus();
   });
 
-  const dealActivitiesById = $derived.by<Record<string, Activity[]>>(() => {
-    if (!activityContextReady) {
-      return {};
-    }
-
-    return Object.fromEntries(
-      allDeals.map((deal) => [
-        deal.id,
-        sortActivitiesForDetailTimeline(
-          filterActivitiesByRelationship(allActivities, activityLinkIndex, {
-            dealId: deal.id,
-          })
-        ),
-      ])
-    );
-  });
+  const dealActivitiesById = $derived(groupActivitiesByDeal(allActivities, activityLinkIndex));
 
   const selectedDealActivities = $derived.by(() =>
-    selectedDeal && activityContextReady ? dealActivitiesById[selectedDeal.id] ?? [] : []
+    selectedDeal && activityContextReady
+      ? sortActivitiesForDetailTimeline(dealActivitiesById.get(selectedDeal.id) ?? [])
+      : []
   );
 
   const selectedDealRelationshipLabels = $derived.by<Record<string, ActivityRelationshipLabels>>(() =>
-    relationshipLabelsByActivityId(
-      selectedDealActivities,
-      activityLinkIndex,
-      activityRelationshipLookups,
-    )
+    relationshipLabelsByActivityId(selectedDealActivities, activityLinkIndex, {
+      contacts: relationshipContacts,
+      organizations: relationshipOrganizations,
+      deals: allDeals,
+    })
   );
 
-  const selectedDealRelationshipNames = $derived.by(() =>
-    selectedDeal
-      ? deriveDealRelationshipLabels(
-          selectedDeal,
-          relationshipContacts,
-          relationshipOrganizations,
-        )
-      : { primaryContactName: null, organizationName: null }
+  const selectedDealRelationshipNames = $derived(
+    selectedDeal ? relationshipsForDeal(selectedDeal) : { primaryContactName: null, organizationName: null }
   );
 
   const guidanceByDealId = $derived.by<Record<string, PipelineGuidance>>(() => {
-    if (!activityContextReady || activityContextError) {
-      return {};
-    }
+    if (!activityContextReady || activityContextError) return {};
 
-    return Object.fromEntries(
-      allDeals.map((deal) => [
-        deal.id,
-        derivePipelineGuidance({
-          deal,
-          activities: dealActivitiesById[deal.id] ?? [],
-        }),
-      ])
-    );
+    const now = new Date();
+    return Object.fromEntries(allDeals.map((deal) => [
+      deal.id,
+      derivePipelineGuidance({ deal, activities: dealActivitiesById.get(deal.id) ?? [], now }),
+    ]));
   });
 
-  const columns = $derived(
-    DEAL_STAGES.map((stage) => {
-      const deals = (dealStore.dealsByStage[stage] ?? []).filter(
-        (deal) => matchesSearch(deal) && matchesOwner(deal) && matchesCustomField(deal.id) && matchesAttention(deal),
-      );
-      const currencyTotals = sumByCurrency(
-        deals.map((deal) => ({ currency: deal.currency, value: deal.value }))
-      );
-      return { stage, deals, currencyTotals };
-    })
-  );
+  const normalizedSearch = $derived(appliedSearch.trim().toLowerCase());
+  const normalizedOwner = $derived(appliedOwner.trim().toLowerCase());
+  const normalizedCustomFieldQuery = $derived(appliedCustomFieldQuery.trim().toLowerCase());
+  const sortByActivity = $derived(sortOrder === 'nextActivity' && activityContextReady);
+  const cardFilterKey = $derived(JSON.stringify([
+    normalizedSearch, normalizedOwner, selectedCustomFieldDefId, normalizedCustomFieldQuery, attentionFilter, sortOrder,
+  ]));
 
-  const visibleDeals = $derived.by(() => columns.flatMap((column) => column.deals));
+  let previousFilteredColumns: { stage: DealStage; deals: Deal[] }[] = [];
+  const filteredColumns = $derived.by(() => {
+    const effectiveAttention = activityContextReady && !activityContextError ? attentionFilter : '';
+    const textIndex = normalizedSearch || normalizedOwner ? dealSearchTextById : null;
+    const fieldValues = normalizedCustomFieldQuery && selectedCustomFieldDefId
+      && !customFieldValuesLoading && !customFieldFilterError
+      ? customFieldValueIndex[selectedCustomFieldDefId] ?? {}
+      : null;
+    const hasFilters = textIndex || fieldValues || effectiveAttention;
+    const nextColumns = DEAL_STAGES.map((stage, stageIndex) => {
+      const stageDeals = dealStore.dealsByStage[stage] ?? [];
+      const deals = hasFilters
+        ? stageDeals.filter((deal) => {
+          const text = textIndex?.get(deal.id);
+          return (!normalizedSearch || text?.name.includes(normalizedSearch))
+            && (!normalizedOwner || text?.owner === normalizedOwner)
+            && (!fieldValues || (fieldValues[deal.id] ?? '').includes(normalizedCustomFieldQuery))
+            && (!effectiveAttention || guidanceByDealId[deal.id]?.state === effectiveAttention);
+        })
+        : stageDeals;
+      const previous = previousFilteredColumns[stageIndex];
+      // Many successive prefixes match the same deals. Compare full records in
+      // order so edits and moves still update the forecast and visible cards.
+      if (previous && previous.deals.length === deals.length
+        && (previous.deals === deals || deals.every((deal, index) => deal === previous.deals[index]))) {
+        return previous;
+      }
+      return { stage, deals };
+    });
+    if (nextColumns.some((column, index) => column !== previousFilteredColumns[index])) {
+      previousFilteredColumns = nextColumns;
+    }
+    return previousFilteredColumns;
+  });
 
-  const pipelineMetrics = $derived.by(() =>
-    buildPipelineForecastMetrics({
-      deals: visibleDeals,
-      guidanceByDealId,
-    })
-  );
+  const visibleDeals = $derived(filteredColumns.flatMap((column) => column.deals));
+
+  const pipelineMetrics = $derived(buildPipelineForecastMetrics({ deals: visibleDeals, guidanceByDealId }));
+
+  const columns = $derived(filteredColumns.map((column, index) => ({
+    stage: column.stage,
+    deals: sortByActivity ? sortDealsByNextActivity(column.deals, guidanceByDealId) : column.deals,
+    currencyTotals: pipelineMetrics.stageMetrics[index].pipelineValueByCurrency,
+  })));
 
   const pipelineFocusSummary = $derived.by(() => {
     if (pipelineMetrics.openDealCount === 0) {
@@ -675,48 +743,42 @@
     return focusLabel(metric.focus);
   }
 
-  const guidanceBadgeByDealId = $derived.by<Record<string, { label: string; tone: PipelineGuidanceTone }>>(() =>
-    Object.fromEntries(
-      allDeals.map((deal) => {
-        const guidance = guidanceByDealId[deal.id];
-        return [
-          deal.id,
-          guidance
-            ? {
-                label: guidanceLabel(guidance),
-                tone: guidance.tone,
-              }
-            : {
-                label: activityContextError ? t('deals.guidance.unavailable') : t('deals.guidance.loading'),
-                tone: 'neutral',
-              },
-        ];
-      })
-    )
-  );
+  function guidanceBadgeForDeal(deal: Deal): { label: string; tone: PipelineGuidanceTone } {
+    const guidance = guidanceByDealId[deal.id];
+    return guidance
+      ? { label: guidanceLabel(guidance), tone: guidance.tone }
+      : { label: activityContextError ? t('deals.guidance.unavailable') : t('deals.guidance.loading'), tone: 'neutral' };
+  }
 
-  function openDealDrawer(deal: Deal) {
+  function openDealDrawer(deal: Deal, button: HTMLButtonElement) {
     if (suppressNextCardClick) {
       return;
     }
 
-    selectedDeal = deal;
-    dealStore.selectDeal(deal);
-    if (dealId !== deal.id) {
-      navigateHash(`/pipeline/${deal.id}`);
-    }
+    drawerReturnList = sortByActivity ? button.closest<HTMLElement>('.virtual-list') : null;
+    button.focus({ preventScroll: true });
+    navigateHash(`/pipeline/${deal.id}`);
   }
 
   function closeDealDrawer() {
-    selectedDeal = null;
-    dealStore.selectDeal(null);
-    if (dealId) {
-      navigateHash('/pipeline');
-    }
+    navigateHash('/pipeline');
+  }
+
+  function restoreDrawerFocus() {
+    const list = drawerReturnList;
+    drawerReturnList = null;
+    // Completing a follow-up can move its card outside the virtual window.
+    // Let the drawer restore focus first, then recover the list if the card is gone.
+    if (list) void tick().then(() => {
+      if (!list.isConnected) return;
+      if (document.activeElement === document.body) list.focus();
+      else if (list.contains(document.activeElement)) {
+        document.activeElement?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
+    });
   }
 
   function openDealFollowUp(deal: Deal) {
-    selectedDeal = deal;
     dealStore.selectDeal(deal);
     uiStore.openModal('addActivity', {
       dealId: deal.id,
@@ -730,9 +792,8 @@
   }
 
   function openSuggestedFollowUp(suggestion: DealStageFollowUpSuggestion) {
-    const deal = allDeals.find((item) => item.id === suggestion.dealId);
+    const deal = dealsById.get(suggestion.dealId);
     if (deal) {
-      selectedDeal = deal;
       dealStore.selectDeal(deal);
     }
 
@@ -759,14 +820,18 @@
   // ── Stage label colors ───────────────────────────────────────────────────────
 
   const stageColors: Record<DealStage, string> = {
-    lead:        '#20808D',
-    qualified:   '#2D8659',
-    proposal:    '#D4A017',
-    negotiation: '#A84B2F',
-    closedWon:   '#2D8659',
-    closedLost:  '#C0392B',
+    lead:        'var(--text-accent)',
+    qualified:   'var(--health-success-fg)',
+    proposal:    'var(--text-warning)',
+    negotiation: 'var(--health-warning-fg)',
+    closedWon:   'var(--health-success-fg)',
+    closedLost:  'var(--health-danger-fg)',
   };
+
+  let recordConfirmation: ReturnType<typeof RecordConfirmation>;
 </script>
+
+<RecordConfirmation bind:this={recordConfirmation} />
 
 <div class="page-content pipeline-page">
   <!-- Header -->
@@ -999,6 +1064,13 @@
         </button>
       {/each}
     </div>
+    <label class="pipeline-sort pipeline-filters-label">
+      {t('deals.board.sort')}
+      <select class="input" bind:value={sortOrder} disabled={!activityContextReady}>
+        <option value="default">{t('deals.board.defaultOrder')}</option>
+        <option value="nextActivity">{t('deals.board.nextActivity')}</option>
+      </select>
+    </label>
     <span class="pipeline-filters-label">{t('common.customField')}:</span>
     <select
       class="input pipeline-filter-select"
@@ -1092,11 +1164,14 @@
 
   {:else}
     <!-- ── Kanban board ─────────────────────────────────────────────────────── -->
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Delegate arrow navigation from each stage's controls.) -->
     <div
       class="kanban-board"
       class:kanban-board--dragging={Boolean(draggingId)}
       role="region"
       aria-label={t('deals.title')}
+      aria-keyshortcuts="ArrowLeft ArrowRight"
+      onkeydown={handleBoardKeydown}
     >
       <div class="visually-hidden" aria-live="polite" aria-label={t('deals.board.liveRegion')}>
         {moveAnnouncement}
@@ -1113,18 +1188,17 @@
           ondragover={(e) => handleDragOver(e, col.stage)}
           ondragleave={handleDragLeave}
           ondrop={(e) => handleDrop(e, col.stage)}
-          role="list"
+          role="group"
           aria-label={t(`deals.stages.${col.stage}`)}
           aria-dropeffect={draggingId && draggingFromStage !== col.stage ? 'move' : 'none'}
         >
           <!-- Column header -->
-          <div class="col-header" style="--stage-color: {stageColors[col.stage]}">
-            <div class="col-header-left">
+          <div class="col-header">
+            <div class="col-heading">
               <span class="col-stage-dot" style="background-color: {stageColors[col.stage]}" aria-hidden="true"></span>
               <h2 class="col-title">{t(`deals.stages.${col.stage}`)}</h2>
-              <span class="col-count" aria-label="{col.deals.length} {t('deals.addDeal')}">
-                {col.deals.length}
-              </span>
+              <span class="col-count" aria-hidden="true">{col.deals.length}</span>
+              <span class="visually-hidden">{t('deals.dealCount', { count: col.deals.length })}</span>
             </div>
             <button
               class="btn-add-deal"
@@ -1145,7 +1219,7 @@
               <div class="col-total-values" role="list" aria-label={t('deals.totalValue')}>
                 {#each col.currencyTotals as total (total.currency)}
                   <span class="col-total-value" role="listitem">
-                    {formatCurrency(total.total, total.currency, settingsStore.language)}
+                    <bdi>{formatCurrency(total.total, total.currency, settingsStore.language)}</bdi>
                   </span>
                 {/each}
               </div>
@@ -1172,25 +1246,27 @@
                 </p>
               </div>
             {:else}
-              <VirtualList items={col.deals} itemHeight={108}>
+              <VirtualList
+                items={col.deals}
+                itemKey={(deal) => deal.id}
+                label={t(`deals.stages.${col.stage}`)}
+                pinnedKey={draggingId}
+                resetKey={cardFilterKey}
+              >
                 {#snippet children(deal)}
-                  {@const relationships = deriveDealRelationshipLabels(
-                    deal,
-                    relationshipContacts,
-                    relationshipOrganizations,
-                  )}
-                  {@const guidanceBadge = guidanceBadgeByDealId[deal.id]}
+                  {@const relationships = relationshipsForDeal(deal)}
+                  {@const guidanceBadge = guidanceBadgeForDeal(deal)}
                   <div
                     class="card-wrapper"
                     class:card-wrapper--dragging={draggingId === deal.id}
-                    role="listitem"
                   >
                     <DealCard
                       {deal}
                       primaryContactName={relationships.primaryContactName}
                       organizationName={relationships.organizationName}
-                      guidanceLabel={guidanceBadge?.label ?? t('deals.guidance.loading')}
-                      guidanceTone={guidanceBadge?.tone ?? 'neutral'}
+                      guidanceLabel={guidanceBadge.label}
+                      guidanceTone={guidanceBadge.tone}
+                      nextActivity={sortByActivity ? guidanceByDealId[deal.id]?.nextActivity : undefined}
                       onclick={openDealDrawer}
                       ondragstart={(event) => handleDragStart(deal.id, col.stage, event)}
                       ondragend={handleDragEnd}
@@ -1205,8 +1281,9 @@
     </div>
   {/if}
 
-  {#if selectedDeal && !uiStore.activeModal}
+  {#if selectedDeal}
     <DealDetailDrawer
+      suspended={Boolean(uiStore.activeModal)}
       deal={selectedDeal}
       guidance={selectedDealGuidance}
       activities={selectedDealActivities}
@@ -1322,6 +1399,7 @@
     font-weight: var(--weight-semibold);
     color: var(--text-primary);
     line-height: 1.25;
+    overflow-wrap: anywhere;
   }
 
   .forecast-card-meta {
@@ -1406,7 +1484,7 @@
     display: block;
     height: 100%;
     border-radius: inherit;
-    background: var(--color-primary);
+    background: var(--text-accent);
   }
 
   .stage-health-metrics {
@@ -1425,18 +1503,16 @@
   .stage-health-metrics dt {
     font-size: var(--text-xs);
     color: var(--text-secondary);
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
 
   .stage-health-metrics dd {
     margin: 0;
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
     font-size: var(--text-sm);
     font-weight: var(--weight-semibold);
     color: var(--text-primary);
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
 
   .pipeline-first-run {
@@ -1496,6 +1572,18 @@
     display: flex;
     flex-wrap: wrap;
     gap: var(--space-2);
+  }
+
+  .pipeline-sort {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .pipeline-sort select {
+    width: auto;
+    height: 32px;
+    padding-block: 0;
   }
 
   .filter-chip {
@@ -1596,18 +1684,23 @@
   /* ── Board ───────────────────────────────────────────────────────────────── */
 
   .kanban-board {
+    /* Keep offscreen stage counts within the horizontally scrolling board. */
+    position: relative;
     display: flex;
+    align-items: stretch;
     gap: var(--space-4);
     overflow-x: auto;
-    flex: 1;
-    min-height: 0;
+    flex: 1 0 0;
+    block-size: auto;
+    min-block-size: 22rem;
+    min-inline-size: 0;
     padding-block-end: var(--space-4);
     overscroll-behavior-x: contain;
     -webkit-overflow-scrolling: touch;
 
     /* Custom scrollbar */
     scrollbar-width: thin;
-    scrollbar-color: var(--border-default) transparent;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
   }
 
   .kanban-board::-webkit-scrollbar {
@@ -1619,7 +1712,7 @@
   }
 
   .kanban-board::-webkit-scrollbar-thumb {
-    background-color: var(--border-default);
+    background-color: var(--scrollbar-thumb);
     border-radius: 3px;
   }
 
@@ -1634,7 +1727,7 @@
     border-radius: var(--radius-lg);
     padding: var(--space-4);
     min-height: 0;
-    max-height: 100%;
+    max-height: none;
     border: 2px solid transparent;
     transition: border-color var(--duration-fast) var(--ease-out),
                 background-color var(--duration-fast) var(--ease-out);
@@ -1665,7 +1758,7 @@
     gap: var(--space-2);
   }
 
-  .col-header-left {
+  .col-heading {
     display: flex;
     align-items: center;
     gap: var(--space-2);
@@ -1815,10 +1908,9 @@
 
   .col-empty-text {
     font-size: var(--text-xs);
-    color: var(--text-muted, var(--text-secondary));
+    color: var(--text-secondary);
     text-align: center;
     margin: 0;
-    opacity: 0.7;
   }
 
   /* ── Loading skeleton ────────────────────────────────────────────────────── */
@@ -1866,7 +1958,8 @@
 
   @media (max-width: 760px) {
     .pipeline-insights-header,
-    .stage-health-heading {
+    .stage-health-heading,
+    .local-automation-prompt {
       align-items: stretch;
       flex-direction: column;
     }

@@ -22,17 +22,20 @@
 //! | `smtp_host`    | `""`           | SMTP server hostname |
 //! | `smtp_port`    | `"587"`        | SMTP server port |
 //! | `smtp_username`| `""`           | SMTP username |
-//! | `smtp_password`| `""`           | SMTP password (local-only storage) |
 //! | `smtp_from`    | `""`           | Default sender email address |
 //! | `imap_host`    | `""`           | IMAP server hostname |
 //! | `imap_port`    | `"993"`        | IMAP server port |
 //! | `imap_username`| `""`           | IMAP username |
-//! | `imap_password`| `""`           | IMAP password (local-only storage) |
 
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 
-use crate::utils::{datetime::now_iso8601, errors::CrmResult};
+use crate::utils::{
+    datetime::now_iso8601,
+    errors::{CrmError, CrmResult},
+};
+
+pub(super) const RETIRED_MAIL_PASSWORD_KEYS: [&str; 2] = ["smtp_password", "imap_password"];
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Domain structs
@@ -63,6 +66,10 @@ pub struct Setting {
 ///
 /// Returns [`crate::utils::errors::CrmError::Database`] on SQL failure.
 pub fn get_setting(conn: &Connection, key: &str) -> CrmResult<Option<Setting>> {
+    if RETIRED_MAIL_PASSWORD_KEYS.contains(&key) {
+        return Ok(None);
+    }
+
     let result = conn.query_row(
         "SELECT key, value, updated_at FROM settings WHERE key = ?1",
         params![key],
@@ -107,8 +114,15 @@ pub fn get_setting_or_default(conn: &Connection, key: &str, default: &str) -> Cr
 ///
 /// # Errors
 ///
-/// Returns [`crate::utils::errors::CrmError::Database`] on SQL failure.
+/// Returns [`CrmError::InvalidInput`] for retired mail password keys and
+/// [`CrmError::Database`] on SQL failure.
 pub fn set_setting(conn: &Connection, key: &str, value: &str) -> CrmResult<Setting> {
+    if RETIRED_MAIL_PASSWORD_KEYS.contains(&key) {
+        return Err(CrmError::InvalidInput(
+            "Email passwords are not stored in settings".into(),
+        ));
+    }
+
     let now = now_iso8601();
 
     conn.execute(
@@ -117,11 +131,7 @@ pub fn set_setting(conn: &Connection, key: &str, value: &str) -> CrmResult<Setti
         params![key, value, now],
     )?;
 
-    if key.ends_with("password") {
-        log::debug!("set_setting key={} value=[redacted]", key);
-    } else {
-        log::debug!("set_setting key={} value={}", key, value);
-    }
+    log::debug!("set_setting key={}", key);
 
     Ok(Setting {
         key: key.to_string(),
@@ -136,9 +146,11 @@ pub fn set_setting(conn: &Connection, key: &str, value: &str) -> CrmResult<Setti
 ///
 /// Returns [`crate::utils::errors::CrmError::Database`] on SQL failure.
 pub fn get_all_settings(conn: &Connection) -> CrmResult<Vec<Setting>> {
-    let mut stmt = conn.prepare("SELECT key, value, updated_at FROM settings ORDER BY key ASC")?;
+    let mut stmt = conn.prepare(
+        "SELECT key, value, updated_at FROM settings WHERE key NOT IN (?1, ?2) ORDER BY key ASC",
+    )?;
 
-    let rows = stmt.query_map([], |row| {
+    let rows = stmt.query_map(RETIRED_MAIL_PASSWORD_KEYS, |row| {
         Ok(Setting {
             key: row.get(0)?,
             value: row.get(1)?,

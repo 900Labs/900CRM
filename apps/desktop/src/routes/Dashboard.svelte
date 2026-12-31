@@ -10,13 +10,13 @@
    */
 
   import { t } from '$lib/i18n';
-  import { listActivities } from '$lib/api/activities';
+  import { listAllActivities } from '$lib/api/activities';
   import type { Activity } from '$lib/api/activities';
-  import { listContacts } from '$lib/api/contacts';
+  import { listAllContacts } from '$lib/api/contacts';
   import type { Contact } from '$lib/api/contacts';
   import { getDashboardStats } from '$lib/api/dashboard';
   import type { DashboardStats } from '$lib/api/dashboard';
-  import { listDeals } from '$lib/api/deals';
+  import { listAllDeals } from '$lib/api/deals';
   import type { Deal } from '$lib/api/deals';
   import { activityStore } from '$lib/stores/activities';
   import { uiStore } from '$lib/stores/ui';
@@ -40,9 +40,9 @@
   let sampleLoaded = $state(false);
   let sampleMessage = $state<string | null>(null);
   let sampleError = $state<string | null>(null);
-  let attentionActivities = $state<Activity[]>([]);
-  let attentionDeals = $state<Deal[]>([]);
-  let attentionLeads = $state<Contact[]>([]);
+  let attentionActivities = $state.raw<Activity[]>([]);
+  let attentionDeals = $state.raw<Deal[]>([]);
+  let attentionLeads = $state.raw<Contact[]>([]);
   let attentionLoading = $state(true);
   let attentionError = $state<string | null>(null);
   let dashboardBootstrapped = false;
@@ -150,14 +150,14 @@
 
     try {
       const activities = await withTimeout(
-        listActivities({ sortBy: 'dueDate', sortDir: 'asc', pageSize: 200 }),
+        listAllActivities({ sortBy: 'dueDate', sortDir: 'asc', pageSize: 200 }),
         'Dashboard attention activities',
       );
       attentionActivities = activities;
 
-      const [deals, leadPage] = await Promise.all([
-        listDeals({ sortBy: 'createdAt', sortDir: 'asc' }),
-        listContacts({
+      const [deals, leads] = await Promise.all([
+        listAllDeals({ sortBy: 'createdAt', sortDir: 'asc' }),
+        listAllContacts({
           type: 'person',
           lifecycle: 'lead',
           sortBy: 'createdAt',
@@ -166,7 +166,7 @@
         }),
       ]);
       attentionDeals = deals;
-      attentionLeads = leadPage.contacts;
+      attentionLeads = leads;
     } catch (err) {
       attentionError = t('dashboard.attention.loadFailed');
       console.error('[Dashboard] Attention queue load error:', err);
@@ -568,12 +568,12 @@
 
   .first-run-status.success {
     background: var(--color-success-50);
-    color: var(--color-success-600);
+    color: var(--text-success);
   }
 
   .first-run-status.error {
     background: var(--color-danger-50);
-    color: var(--color-danger-600);
+    color: var(--text-danger);
   }
 
   .first-run-checklist,
@@ -823,7 +823,7 @@
   }
 
   .quick-icon {
-    color: var(--color-primary-500);
+    color: var(--icon-accent);
     flex-shrink: 0;
   }
 
@@ -833,7 +833,7 @@
     gap: var(--space-3);
     padding: var(--space-5) var(--space-6);
     background-color: var(--color-danger-50);
-    color: var(--color-danger-600);
+    color: var(--text-danger);
     border-radius: var(--border-radius-md);
     font-size: var(--text-sm);
   }

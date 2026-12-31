@@ -1,11 +1,12 @@
 <script lang="ts">
   /**
-   * Reports.svelte - Local reports hub for current pipeline and activity health.
+   * Reports.svelte - Local pipeline snapshots, recorded stage moves and activity health.
    */
 
+  import RecordConfirmation from '$lib/components/RecordConfirmation.svelte';
   import { t } from '$lib/i18n';
-  import { listActivities, type Activity } from '$lib/api/activities';
-  import { listDeals, type Deal } from '$lib/api/deals';
+  import { listAllActivities, type Activity } from '$lib/api/activities';
+  import { listAllDeals, type Deal } from '$lib/api/deals';
   import {
     getActivityFunnelReport,
     getPipelineConversionReport,
@@ -14,7 +15,6 @@
     type ActivityTypeMetric,
     type PipelineConversionReport,
     type PipelineStageMetric,
-    type StageTransitionMetric,
   } from '$lib/api/reports';
   import {
     createSavedView,
@@ -85,7 +85,7 @@
   );
 
   const visibleTransitionMetrics = $derived(
-    (pipelineReport?.transition_metrics ?? []).filter((metric) => metric.from_count > 0 || metric.to_count > 0)
+    (pipelineReport?.transition_metrics ?? []).filter((metric) => metric.from_count > 0)
   );
 
   const visibleActivityTypes = $derived(
@@ -250,8 +250,8 @@
     try {
       const [deals, activities] = await withTimeout(
         Promise.all([
-          listDeals({ sortBy: 'createdAt', sortDir: 'asc' }),
-          listActivities({ sortBy: 'dueDate', sortDir: 'asc', pageSize: 200 }),
+          listAllDeals({ sortBy: 'createdAt', sortDir: 'asc' }),
+          listAllActivities({ sortBy: 'dueDate', sortDir: 'asc', pageSize: 200 }),
         ]),
         'Stale deal report',
       );
@@ -336,18 +336,20 @@
   }
 
   async function handleDeleteView(): Promise<void> {
-    if (!selectedView) {
+    if (!selectedView || viewsSaving) {
       return;
     }
-    if (!window.confirm(t('savedViews.confirmDelete', { name: selectedView.name }))) {
-      return;
-    }
+    const viewId = selectedView.id;
+    const viewName = selectedView.name;
     viewsSaving = true;
     viewsError = null;
     try {
-      await deleteSavedView(selectedView.id);
-      savedViews = savedViews.filter((view) => view.id !== selectedView.id);
-      selectedViewId = '';
+      if (!await recordConfirmation.ask(t('savedViews.confirmDelete', { name: viewName })) || selectedViewId !== viewId) {
+        return;
+      }
+      await deleteSavedView(viewId);
+      savedViews = savedViews.filter((item) => item.id !== viewId);
+      if (selectedViewId === viewId) selectedViewId = '';
     } catch (error) {
       viewsError = error instanceof Error ? error.message : t('savedViews.deleteFailed');
     } finally {
@@ -423,7 +425,11 @@
     reportsBootstrapped = true;
     void Promise.all([loadReports(), loadSavedViews()]);
   });
+
+  let recordConfirmation: ReturnType<typeof RecordConfirmation>;
 </script>
+
+<RecordConfirmation bind:this={recordConfirmation} />
 
 <div class="page-content reports-page">
   <div class="page-header">
@@ -614,17 +620,17 @@
         </div>
 
         <div class="report-block">
-          <h3>{t('reports.pipeline.stageDistribution')}</h3>
+          <h3 id="stage-distribution-heading">{t('reports.pipeline.stageDistribution')}</h3>
           {#if visibleStageMetrics.length === 0}
             <p class="report-empty">{t('reports.pipeline.emptyStages')}</p>
           {:else}
-            <ul class="metric-list" role="list">
+            <ul class="metric-list" role="list" aria-labelledby="stage-distribution-heading">
               {#each visibleStageMetrics as metric (metric.stage)}
                 <li class="metric-row">
                   <div class="metric-row-header">
                     <span class="metric-label">{stageLabel(metric.stage)}</span>
-                    <span class="metric-value">
-                      {formatCompactNumber(metric.count)} / {asPercentRatio(metric.stage_share)}
+                    <span class="metric-value" dir="ltr">
+                      {metric.count} / {asPercentRatio(metric.stage_share)}
                     </span>
                   </div>
                   <div class="metric-bar-track">
@@ -637,17 +643,20 @@
         </div>
 
         <div class="report-block">
-          <h3>{t('reports.pipeline.currentFunnel')}</h3>
-          <p class="report-note">{t('reports.pipeline.currentFunnelNote')}</p>
+          <h3 id="direct-conversion-heading">{t('reports.pipeline.directConversion')}</h3>
+          <p class="report-note">{t('reports.pipeline.directConversionNote')}</p>
           {#if visibleTransitionMetrics.length === 0}
-            <p class="report-empty">{t('reports.pipeline.emptyFunnel')}</p>
+            <p class="report-empty">{t('reports.pipeline.emptyConversion')}</p>
           {:else}
-            <ul class="funnel-list" role="list">
+            <ul class="conversion-list" role="list" aria-labelledby="direct-conversion-heading">
               {#each visibleTransitionMetrics as metric (metric.from_stage + metric.to_stage)}
-                <li class="funnel-row">
-                  <span>{stageLabel(metric.from_stage)} -> {stageLabel(metric.to_stage)}</span>
-                  <strong>{asPercentRatio(metric.ratio)}</strong>
-                  <small>{formatCompactNumber(metric.to_count)} / {formatCompactNumber(metric.from_count)}</small>
+                <li class="conversion-row">
+                  <span>{t('reports.pipeline.stagePair', {
+                    from: stageLabel(metric.from_stage),
+                    to: stageLabel(metric.to_stage),
+                  })}</span>
+                  <strong dir="ltr">{asPercentRatio(metric.ratio)}</strong>
+                  <small dir="ltr">{metric.to_count} / {metric.from_count}</small>
                 </li>
               {/each}
             </ul>
@@ -1050,13 +1059,13 @@
     background: var(--color-primary-500);
   }
 
-  .funnel-list {
+  .conversion-list {
     display: flex;
     flex-direction: column;
     gap: var(--space-2);
   }
 
-  .funnel-row {
+  .conversion-row {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto auto;
     gap: var(--space-3);
@@ -1067,20 +1076,19 @@
     font-size: var(--text-xs);
   }
 
-  .funnel-row span {
+  .conversion-row span {
     color: var(--text-secondary);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
 
-  .funnel-row strong {
+  .conversion-row strong {
     color: var(--text-primary);
     font-weight: var(--weight-semibold);
   }
 
-  .funnel-row small {
-    color: var(--text-tertiary);
+  .conversion-row small {
+    font-size: inherit;
+    color: var(--text-secondary);
   }
 
   .bucket-grid {
@@ -1100,7 +1108,7 @@
 
   .report-alert {
     background: var(--color-warning-50);
-    color: var(--color-warning-600);
+    color: var(--text-warning);
   }
 
   .report-loading,
@@ -1134,7 +1142,7 @@
     padding: 0;
     border: 0;
     background: none;
-    color: var(--color-primary-600);
+    color: var(--text-accent);
     font: inherit;
     font-weight: var(--weight-semibold);
     text-align: start;
@@ -1162,11 +1170,11 @@
       grid-template-columns: 1fr;
     }
 
-    .funnel-row {
+    .conversion-row {
       grid-template-columns: 1fr auto;
     }
 
-    .funnel-row small {
+    .conversion-row small {
       grid-column: 1 / -1;
     }
   }

@@ -5,9 +5,10 @@
  */
 
 import {
-  listActivities,
+  listAllActivities,
   listUpcoming,
   createActivity,
+  createActivitySeries,
   updateActivity,
   markComplete,
   markIncomplete,
@@ -19,8 +20,10 @@ import type {
   Activity,
   ActivityType,
   CreateActivityPayload,
+  CreateActivitySeriesPayload,
   UpdateActivityPayload,
   ListActivitiesParams,
+  QuickLogActivityInput,
 } from '$lib/api/activities';
 import { uiStore } from './ui';
 
@@ -31,11 +34,11 @@ import { uiStore } from './ui';
 class ActivityStore {
   // ── State ───────────────────────────────────────────────────────────────────
 
-  /** Current page of activities. */
-  activities = $state<Activity[]>([]);
+  /** All loaded activities. Replace on write to avoid a proxy for every historical row. */
+  activities = $state.raw<Activity[]>([]);
 
   /** Upcoming (pending, not overdue) activities. */
-  upcoming = $state<Activity[]>([]);
+  upcoming = $state.raw<Activity[]>([]);
 
   /** Overdue activities (for dashboard warning). */
   overdue = $derived(
@@ -59,30 +62,76 @@ class ActivityStore {
   /** Monotonic signal for activity relationship writes outside this route. */
   relationshipRefreshVersion = $state(0);
 
+  /** Changes that invalidate a Day schedule without loading the full list. */
+  activityRefreshVersion = $state(0);
+
+  /** Replacements invalidate the displayed snapshot and any workspace draft. */
+  activityWorkspaceVersion = $state(0);
+
+  private listOwner: { request?: AbortController } | undefined;
+
   // ── Actions ─────────────────────────────────────────────────────────────────
 
+  /** Retain the full list while List or Calendar is mounted. */
+  retainActivityList(): () => void {
+    this.listOwner?.request?.abort();
+    const owner: { request?: AbortController } = {};
+    this.listOwner = owner;
+    return () => {
+      owner.request?.abort();
+      if (this.listOwner !== owner) return;
+      this.listOwner = undefined;
+      this.activities = [];
+      this.isLoading = false;
+    };
+  }
+
   /**
-   * Load activities with the current filter state.
+   * Load activities with the current filter state for the mounted full-list views.
    */
   async loadActivities(): Promise<void> {
+    const owner = this.listOwner;
+    if (!owner) return;
+    owner.request?.abort();
+    const request = new AbortController();
+    owner.request = request;
+    const { signal } = request;
     this.isLoading = true;
     try {
-      this.activities = await listActivities(this.filters);
+      // A write during pagination can shift offsets, so retry the snapshot.
+      while (!signal.aborted) {
+        const version = this.activityRefreshVersion;
+        try {
+          const activities = await listAllActivities(this.filters, signal);
+          if (signal.aborted) return;
+          if (version === this.activityRefreshVersion) {
+            this.activities = activities;
+            return;
+          }
+        } catch (error) {
+          if (signal.aborted) return;
+          if (version === this.activityRefreshVersion) throw error;
+        }
+      }
     } catch (err) {
       uiStore.toastError(t('errors.loadNamed', { name: t('entities.activity') }));
       throw err;
     } finally {
-      this.isLoading = false;
+      if (this.listOwner === owner && owner.request === request) {
+        owner.request = undefined;
+        this.isLoading = false;
+      }
     }
   }
 
   /**
    * Load upcoming activities (for dashboard).
    */
-  async loadUpcoming(): Promise<void> {
+  async loadUpcoming({ requireFresh = false } = {}): Promise<void> {
     try {
       this.upcoming = await listUpcoming();
     } catch (err) {
+      if (requireFresh) throw err;
       console.error('[activities] Failed to load upcoming:', err);
     }
   }
@@ -97,9 +146,28 @@ class ActivityStore {
     this.isSaving = true;
     try {
       const activity = await createActivity(data);
-      this.activities = [activity, ...this.activities];
+      if (this.listOwner) this.activities = [activity, ...this.activities];
+      this.notifyActivitiesChanged();
+      this.notifyRelationshipLinksChanged();
       uiStore.toastSuccess(t('toasts.created', { name: t('entities.activity') }));
       return activity;
+    } catch (err) {
+      uiStore.toastError(t('errors.createNamed', { name: t('entities.activity') }));
+      throw err;
+    } finally {
+      this.isSaving = false;
+    }
+  }
+
+  async createActivitySeries(data: CreateActivitySeriesPayload): Promise<Activity[]> {
+    this.isSaving = true;
+    try {
+      const activities = await createActivitySeries(data);
+      if (this.listOwner) this.activities = [...activities, ...this.activities];
+      this.notifyActivitiesChanged();
+      this.notifyRelationshipLinksChanged();
+      uiStore.toastSuccess(t('toasts.created', { name: t('entities.activity') }));
+      return activities;
     } catch (err) {
       uiStore.toastError(t('errors.createNamed', { name: t('entities.activity') }));
       throw err;
@@ -112,6 +180,19 @@ class ActivityStore {
     this.relationshipRefreshVersion += 1;
   }
 
+  notifyActivitiesChanged(): void {
+    this.activityRefreshVersion += 1;
+  }
+
+  resetAfterDataReplace(): void {
+    this.listOwner?.request?.abort();
+    this.activities = [];
+    this.upcoming = [];
+    this.activityWorkspaceVersion += 1;
+    this.notifyActivitiesChanged();
+    this.notifyRelationshipLinksChanged();
+  }
+
   /**
    * Mark an activity as complete.
    *
@@ -120,8 +201,9 @@ class ActivityStore {
   async markComplete(id: string): Promise<void> {
     try {
       const updated = await markComplete(id);
-      this.activities = this.activities.map((a) => (a.id === id ? updated : a));
+      if (this.listOwner) this.activities = this.activities.map((a) => (a.id === id ? updated : a));
       this.upcoming = this.upcoming.filter((a) => a.id !== id);
+      this.notifyActivitiesChanged();
     } catch (err) {
       uiStore.toastError(t('errors.markCompleteFailed'));
       throw err;
@@ -136,7 +218,8 @@ class ActivityStore {
   async markIncomplete(id: string): Promise<void> {
     try {
       const updated = await markIncomplete(id);
-      this.activities = this.activities.map((a) => (a.id === id ? updated : a));
+      if (this.listOwner) this.activities = this.activities.map((a) => (a.id === id ? updated : a));
+      this.notifyActivitiesChanged();
     } catch (err) {
       uiStore.toastError(t('errors.markIncompleteFailed'));
       throw err;
@@ -153,7 +236,8 @@ class ActivityStore {
     this.isSaving = true;
     try {
       const activity = await updateActivity(id, data);
-      this.activities = this.activities.map((a) => (a.id === id ? activity : a));
+      if (this.listOwner) this.activities = this.activities.map((a) => (a.id === id ? activity : a));
+      this.notifyActivitiesChanged();
       uiStore.toastSuccess(t('toasts.updated', { name: t('entities.activity') }));
       return activity;
     } catch (err) {
@@ -172,8 +256,9 @@ class ActivityStore {
   async deleteActivity(id: string): Promise<void> {
     try {
       await deleteActivity(id);
-      this.activities = this.activities.filter((a) => a.id !== id);
+      if (this.listOwner) this.activities = this.activities.filter((a) => a.id !== id);
       this.upcoming = this.upcoming.filter((a) => a.id !== id);
+      this.notifyActivitiesChanged();
       uiStore.toastSuccess(t('toasts.deleted', { name: t('entities.activity') }));
     } catch (err) {
       uiStore.toastError(t('errors.deleteNamed', { name: t('entities.activity') }));
@@ -191,21 +276,14 @@ class ActivityStore {
     await this.loadActivities();
   }
 
-  async logJustHappened(input: {
-    type: ActivityType;
-    contactId?: string | null;
-    dealId?: string | null;
-  }): Promise<Activity> {
+  async logJustHappened(input: QuickLogActivityInput): Promise<Activity> {
     this.isSaving = true;
     try {
       const subject = logJustHappenedSubject(input.type);
-      const activity = await logJustHappened({
-        type: input.type,
-        subject,
-        contactId: input.contactId,
-        dealId: input.dealId,
-      });
-      this.activities = [activity, ...this.activities.filter((item) => item.id !== activity.id)];
+      const activity = await logJustHappened({ ...input, subject });
+      if (this.listOwner) this.activities = [activity, ...this.activities.filter((item) => item.id !== activity.id)];
+      this.notifyActivitiesChanged();
+      this.notifyRelationshipLinksChanged();
       uiStore.toastSuccess(t('toasts.created', { name: t('entities.activity') }));
       return activity;
     } catch (err) {

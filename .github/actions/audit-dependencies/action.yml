@@ -1,0 +1,26 @@
+name: Audit locked dependencies
+description: Fail on production npm vulnerabilities, critical development advisories or RustSec vulnerabilities.
+runs:
+  using: composite
+  steps:
+    - name: Audit production npm dependencies
+      shell: bash
+      run: npm audit --omit=dev
+
+    - name: Check build and test dependencies for critical advisories
+      shell: bash
+      run: npm audit --include=dev --audit-level=critical
+
+    - name: Install cargo-audit
+      shell: bash
+      run: cargo install cargo-audit --version 0.22.2 --locked --root "$RUNNER_TEMP/900crm-cargo-audit"
+
+    - name: Audit both Rust lockfiles
+      shell: bash
+      run: |
+        set -euo pipefail
+        audit="$RUNNER_TEMP/900crm-cargo-audit/bin/cargo-audit"
+        status=0
+        "$audit" audit --file Cargo.lock || status=1
+        "$audit" audit --file scripts/updater-verify/Cargo.lock || status=1
+        exit "$status"

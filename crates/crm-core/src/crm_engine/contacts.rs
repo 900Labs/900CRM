@@ -311,12 +311,30 @@ pub fn merge_contacts(
     } else {
         contacts::set_contact_lifecycle(conn, target_id, merged_lifecycle)?
     };
+    let updated = if target
+        .owner
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .is_empty()
+    {
+        match source
+            .owner
+            .as_deref()
+            .filter(|owner| !owner.trim().is_empty())
+        {
+            Some(owner) => contacts::set_contact_owner(conn, target_id, Some(owner))?,
+            None => updated,
+        }
+    } else {
+        updated
+    };
 
     let now = crate::utils::datetime::now_iso8601();
 
     conn.execute(
-        "UPDATE deals SET contact_id = ?1 WHERE contact_id = ?2",
-        params![target_id, source_id],
+        "UPDATE deals SET contact_id = ?1, updated_at = ?3 WHERE contact_id = ?2",
+        params![target_id, source_id, now],
     )?;
 
     conn.execute(
@@ -327,6 +345,16 @@ pub fn merge_contacts(
     conn.execute(
         "UPDATE notes SET entity_id = ?1 WHERE entity_type = 'contact' AND entity_id = ?2",
         params![target_id, source_id],
+    )?;
+
+    // Two bookmarks can share a destination and still have distinct titles and IDs.
+    conn.execute(
+        r#"
+        UPDATE entity_links
+        SET entity_id = ?1, updated_at = ?3
+        WHERE entity_type = 'contact' AND entity_id = ?2 AND deleted_at IS NULL
+        "#,
+        params![target_id, source_id, now],
     )?;
 
     conn.execute(

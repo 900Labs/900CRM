@@ -315,6 +315,8 @@ pub fn add_tag_to_entity(
 /// Removes a tag from an entity.
 ///
 /// Idempotent: if the tag is not applied, returns `Ok(false)` silently.
+/// A legacy-only membership leaves a tombstone so a later folder import
+/// cannot restore the removed link.
 ///
 /// # Errors
 ///
@@ -325,6 +327,7 @@ pub fn remove_tag_from_entity(
     entity_id: &str,
     tag_id: &str,
 ) -> CrmResult<bool> {
+    let now = now_iso8601();
     let legacy_changed = conn.execute(
         "DELETE FROM entity_tags WHERE entity_type = ?1 AND entity_id = ?2 AND tag_id = ?3",
         params![entity_type, entity_id, tag_id],
@@ -338,8 +341,21 @@ pub fn remove_tag_from_entity(
           AND tag_id = ?3
           AND deleted_at IS NULL
         "#,
-        params![entity_type, entity_id, tag_id, now_iso8601()],
+        params![entity_type, entity_id, tag_id, now],
     )?;
+    if legacy_changed > 0 && target_changed == 0 {
+        let device_id = super::settings::get_setting_or_default(conn, "device_id", "")?;
+        conn.execute(
+            r#"
+            INSERT INTO tag_links (id, tag_id, entity_type, entity_id, created_at, deleted_at, device_id)
+            SELECT ?1, ?2, ?3, ?4, ?5, ?5, ?6
+            WHERE NOT EXISTS (
+                SELECT 1 FROM tag_links WHERE tag_id = ?2 AND entity_type = ?3 AND entity_id = ?4
+            )
+            "#,
+            params![new_uuid(), tag_id, entity_type, entity_id, now, device_id],
+        )?;
+    }
 
     log::debug!("Removed tag {} from {}:{}", tag_id, entity_type, entity_id);
     Ok(legacy_changed > 0 || target_changed > 0)
@@ -442,8 +458,7 @@ pub fn list_active_tag_links(conn: &Connection) -> CrmResult<Vec<TagLink>> {
         })
     })?;
 
-    let links: Vec<TagLink> = rows.filter_map(|row| row.ok()).collect();
-    Ok(links)
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
 /// Returns whether an active tag link currently exists.

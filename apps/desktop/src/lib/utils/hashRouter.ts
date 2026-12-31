@@ -15,7 +15,9 @@ export function currentHashPath(): string {
     return '/';
   }
 
-  return window.location.hash.replace(/^#/, '') || '/';
+  // An unqualified launch starts the workday. The explicit #/ dashboard
+  // remains reachable through the sidebar, shortcuts and existing links.
+  return window.location.hash.replace(/^#/, '') || '/activities';
 }
 
 export function routeHash(path: string): string {

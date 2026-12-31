@@ -156,6 +156,11 @@
 //! | `postal_code`   | no       | |
 //! | `description`   | no       | |
 
+#[path = "csv_formula.rs"]
+mod csv_formula;
+
+use self::csv_formula::{write_reimportable_csv, write_spreadsheet_row, CsvImportReader};
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{Read, Write};
 
@@ -196,6 +201,9 @@ const CONTACT_IMPORT_TARGET_FIELDS: &[&str] = &[
     "city",
     "country",
     "notes",
+    "contact_type",
+    "lifecycle",
+    "owner",
 ];
 
 const ORGANIZATION_IMPORT_TARGET_FIELDS: &[&str] = &[
@@ -251,11 +259,11 @@ const CUSTOM_FIELD_DEFINITION_IMPORT_TARGET_FIELDS: &[&str] = &[
 
 /// A flat CSV record representing one contact row.
 ///
-/// All fields are `Option<String>` except `first_name` (required). Missing
-/// columns in the CSV are deserialized as `None` via `serde`'s default.
+/// A person needs a first name. A legacy organization contact needs an
+/// organization name and may have an empty first name.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContactCsvRow {
-    /// Contact's given name. Required.
+    /// Contact's given name.
     pub first_name: String,
 
     /// Contact's family name.
@@ -289,6 +297,22 @@ pub struct ContactCsvRow {
     /// Freeform notes.
     #[serde(default)]
     pub notes: Option<String>,
+
+    /// Contact type, defaulting to person on import when absent.
+    #[serde(default)]
+    pub contact_type: Option<String>,
+
+    /// Person lifecycle, defaulting to customer on import when absent.
+    #[serde(default)]
+    pub lifecycle: Option<String>,
+
+    /// Local owner name.
+    #[serde(default)]
+    pub owner: Option<String>,
+
+    /// Exported workspace-local organization reference. Import does not link it.
+    #[serde(default)]
+    pub organization_id: Option<String>,
 
     /// User-defined custom field values keyed by `custom:<field_name>`.
     #[serde(default, flatten)]
@@ -602,7 +626,7 @@ pub struct ProposedActionCsvRow {
 /// Parses CSV data from a byte reader into a `Vec<ContactCsvRow>`.
 ///
 /// Requires a header row with at minimum a `first_name` column.
-/// Rows where `first_name` is blank are skipped with a debug log.
+/// Rows with blank first names are skipped unless typed as organizations.
 ///
 /// # Errors
 ///
@@ -630,21 +654,16 @@ pub fn parse_contacts_csv<R: Read>(reader: R) -> CrmResult<Vec<ContactCsvRow>> {
 pub fn parse_contacts_csv_with_row_numbers<R: Read>(
     reader: R,
 ) -> CrmResult<Vec<(usize, ContactCsvRow)>> {
-    let mut rdr = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .trim(csv::Trim::All)
-        .flexible(true)
-        .from_reader(reader);
-
-    let headers = rdr.headers()?.clone();
+    let mut rdr = CsvImportReader::new(reader)?;
+    let headers = rdr.headers().clone();
     require_csv_header(&headers, "first_name")?;
 
     let mut rows = Vec::new();
     for (index, result) in rdr.records().enumerate() {
         let row_number = index + 2;
-        let record = result.map_err(|e| CrmError::Csv(e.to_string()))?;
+        let record = result?;
         let row = contact_row_from_record(&headers, &record);
-        if row.first_name.trim().is_empty() {
+        if contact_row_missing_first_name(&row) {
             log::debug!("Skipping CSV row with blank first_name");
             continue;
         }
@@ -657,8 +676,7 @@ pub fn parse_contacts_csv_with_row_numbers<R: Read>(
 
 /// Parses arbitrary-header contact CSV data with a frontend-provided mapping.
 ///
-/// Rows where the mapped `first_name` is blank are skipped, matching the
-/// standard contact CSV import behavior.
+/// Blank first names are accepted for explicitly typed organization contacts.
 pub fn parse_contacts_csv_with_mapping<R: Read>(
     reader: R,
     mapping: &ImportColumnMapping,
@@ -671,13 +689,8 @@ pub fn parse_contacts_csv_with_mapping_targets<R: Read>(
     mapping: &ImportColumnMapping,
     custom_targets: &[String],
 ) -> CrmResult<Vec<(usize, ContactCsvRow)>> {
-    let mut rdr = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .trim(csv::Trim::All)
-        .flexible(true)
-        .from_reader(reader);
-
-    let headers = rdr.headers()?.clone();
+    let mut rdr = CsvImportReader::new(reader)?;
+    let headers = rdr.headers().clone();
     let assignments = validate_import_mapping(
         &headers,
         mapping,
@@ -688,9 +701,9 @@ pub fn parse_contacts_csv_with_mapping_targets<R: Read>(
     let mut rows = Vec::new();
     for (index, result) in rdr.records().enumerate() {
         let row_number = index + 2;
-        let record = result.map_err(|e| CrmError::Csv(e.to_string()))?;
+        let record = result?;
         let row = contact_row_from_mapped_record(&record, &assignments);
-        if row.first_name.trim().is_empty() {
+        if contact_row_missing_first_name(&row) {
             log::debug!("Skipping CSV row with blank first_name");
             continue;
         }
@@ -719,19 +732,14 @@ pub fn parse_deals_csv<R: Read>(reader: R) -> CrmResult<Vec<DealCsvRow>> {
 /// Parses deal CSV data and preserves the original 1-based source row number,
 /// including the header row offset.
 pub fn parse_deals_csv_with_row_numbers<R: Read>(reader: R) -> CrmResult<Vec<(usize, DealCsvRow)>> {
-    let mut rdr = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .trim(csv::Trim::All)
-        .flexible(true)
-        .from_reader(reader);
-
-    let headers = rdr.headers()?.clone();
+    let mut rdr = CsvImportReader::new(reader)?;
+    let headers = rdr.headers().clone();
     require_csv_header(&headers, "title")?;
 
     let mut rows = Vec::new();
     for (index, result) in rdr.records().enumerate() {
         let row_number = index + 2;
-        let record = result.map_err(|e| CrmError::Csv(e.to_string()))?;
+        let record = result?;
         let row = deal_row_from_record(&headers, &record);
         if row.title.trim().is_empty() {
             log::debug!("Skipping CSV row with blank title");
@@ -760,20 +768,15 @@ pub fn parse_deals_csv_with_mapping_targets<R: Read>(
     mapping: &ImportColumnMapping,
     custom_targets: &[String],
 ) -> CrmResult<Vec<(usize, DealCsvRow)>> {
-    let mut rdr = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .trim(csv::Trim::All)
-        .flexible(true)
-        .from_reader(reader);
-
-    let headers = rdr.headers()?.clone();
+    let mut rdr = CsvImportReader::new(reader)?;
+    let headers = rdr.headers().clone();
     let assignments =
         validate_import_mapping(&headers, mapping, DEAL_IMPORT_TARGET_FIELDS, custom_targets)?;
 
     let mut rows = Vec::new();
     for (index, result) in rdr.records().enumerate() {
         let row_number = index + 2;
-        let record = result.map_err(|e| CrmError::Csv(e.to_string()))?;
+        let record = result?;
         let row = deal_row_from_mapped_record(&record, &assignments);
         if row.title.trim().is_empty() {
             log::debug!("Skipping CSV row with blank title");
@@ -802,20 +805,15 @@ pub fn parse_activities_csv<R: Read>(reader: R) -> CrmResult<Vec<ActivityCsvRow>
 pub fn parse_activities_csv_with_row_numbers<R: Read>(
     reader: R,
 ) -> CrmResult<Vec<(usize, ActivityCsvRow)>> {
-    let mut rdr = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .trim(csv::Trim::All)
-        .flexible(true)
-        .from_reader(reader);
-
-    let headers = rdr.headers()?.clone();
+    let mut rdr = CsvImportReader::new(reader)?;
+    let headers = rdr.headers().clone();
     require_csv_header(&headers, "activity_type")?;
     require_csv_header(&headers, "title")?;
 
     let mut rows = Vec::new();
     for (index, result) in rdr.records().enumerate() {
         let row_number = index + 2;
-        let record = result.map_err(|e| CrmError::Csv(e.to_string()))?;
+        let record = result?;
         let row = activity_row_from_record(&headers, &record);
         if row.activity_type.trim().is_empty() || row.title.trim().is_empty() {
             log::debug!("Skipping CSV row with blank activity_type or title");
@@ -841,13 +839,8 @@ pub fn parse_activities_csv_with_mapping_targets<R: Read>(
     mapping: &ImportColumnMapping,
     custom_targets: &[String],
 ) -> CrmResult<Vec<(usize, ActivityCsvRow)>> {
-    let mut rdr = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .trim(csv::Trim::All)
-        .flexible(true)
-        .from_reader(reader);
-
-    let headers = rdr.headers()?.clone();
+    let mut rdr = CsvImportReader::new(reader)?;
+    let headers = rdr.headers().clone();
     let assignments = validate_import_mapping(
         &headers,
         mapping,
@@ -858,7 +851,7 @@ pub fn parse_activities_csv_with_mapping_targets<R: Read>(
     let mut rows = Vec::new();
     for (index, result) in rdr.records().enumerate() {
         let row_number = index + 2;
-        let record = result.map_err(|e| CrmError::Csv(e.to_string()))?;
+        let record = result?;
         let row = activity_row_from_mapped_record(&record, &assignments);
         if row.activity_type.trim().is_empty() || row.title.trim().is_empty() {
             log::debug!("Skipping CSV row with blank activity_type or title");
@@ -891,19 +884,14 @@ pub fn parse_organizations_csv<R: Read>(reader: R) -> CrmResult<Vec<Organization
 pub fn parse_organizations_csv_with_row_numbers<R: Read>(
     reader: R,
 ) -> CrmResult<Vec<(usize, OrganizationCsvRow)>> {
-    let mut rdr = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .trim(csv::Trim::All)
-        .flexible(true)
-        .from_reader(reader);
-
-    let headers = rdr.headers()?.clone();
+    let mut rdr = CsvImportReader::new(reader)?;
+    let headers = rdr.headers().clone();
     require_csv_header(&headers, "name")?;
 
     let mut rows = Vec::new();
     for (index, result) in rdr.records().enumerate() {
         let row_number = index + 2;
-        let record = result.map_err(|e| CrmError::Csv(e.to_string()))?;
+        let record = result?;
         let row = organization_row_from_record(&headers, &record);
         if row.name.trim().is_empty() {
             log::debug!("Skipping CSV row with blank name");
@@ -933,13 +921,8 @@ pub fn parse_organizations_csv_with_mapping_targets<R: Read>(
     mapping: &ImportColumnMapping,
     custom_targets: &[String],
 ) -> CrmResult<Vec<(usize, OrganizationCsvRow)>> {
-    let mut rdr = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .trim(csv::Trim::All)
-        .flexible(true)
-        .from_reader(reader);
-
-    let headers = rdr.headers()?.clone();
+    let mut rdr = CsvImportReader::new(reader)?;
+    let headers = rdr.headers().clone();
     let assignments = validate_import_mapping(
         &headers,
         mapping,
@@ -950,7 +933,7 @@ pub fn parse_organizations_csv_with_mapping_targets<R: Read>(
     let mut rows = Vec::new();
     for (index, result) in rdr.records().enumerate() {
         let row_number = index + 2;
-        let record = result.map_err(|e| CrmError::Csv(e.to_string()))?;
+        let record = result?;
         let row = organization_row_from_mapped_record(&record, &assignments);
         if row.name.trim().is_empty() {
             log::debug!("Skipping CSV row with blank name");
@@ -965,13 +948,8 @@ pub fn parse_organizations_csv_with_mapping_targets<R: Read>(
 
 /// Parses generic note CSV data and preserves source row numbers.
 pub fn parse_notes_csv_with_row_numbers<R: Read>(reader: R) -> CrmResult<Vec<(usize, NoteCsvRow)>> {
-    let mut rdr = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .trim(csv::Trim::All)
-        .flexible(true)
-        .from_reader(reader);
-
-    let headers = rdr.headers()?.clone();
+    let mut rdr = CsvImportReader::new(reader)?;
+    let headers = rdr.headers().clone();
     require_csv_header(&headers, "entity_type")?;
     require_csv_header(&headers, "entity_id")?;
     require_csv_header(&headers, "content")?;
@@ -979,7 +957,7 @@ pub fn parse_notes_csv_with_row_numbers<R: Read>(reader: R) -> CrmResult<Vec<(us
     let mut rows = Vec::new();
     for (index, result) in rdr.records().enumerate() {
         let row_number = index + 2;
-        let record = result.map_err(|e| CrmError::Csv(e.to_string()))?;
+        let record = result?;
         rows.push((row_number, note_row_from_record(&headers, &record)));
     }
 
@@ -992,19 +970,14 @@ pub fn parse_notes_csv_with_mapping<R: Read>(
     reader: R,
     mapping: &ImportColumnMapping,
 ) -> CrmResult<Vec<(usize, NoteCsvRow)>> {
-    let mut rdr = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .trim(csv::Trim::All)
-        .flexible(true)
-        .from_reader(reader);
-
-    let headers = rdr.headers()?.clone();
+    let mut rdr = CsvImportReader::new(reader)?;
+    let headers = rdr.headers().clone();
     let assignments = validate_import_mapping(&headers, mapping, NOTE_IMPORT_TARGET_FIELDS, &[])?;
 
     let mut rows = Vec::new();
     for (index, result) in rdr.records().enumerate() {
         let row_number = index + 2;
-        let record = result.map_err(|e| CrmError::Csv(e.to_string()))?;
+        let record = result?;
         rows.push((
             row_number,
             note_row_from_mapped_record(&record, &assignments),
@@ -1019,19 +992,14 @@ pub fn parse_notes_csv_with_mapping<R: Read>(
 pub fn parse_tag_definitions_csv_with_row_numbers<R: Read>(
     reader: R,
 ) -> CrmResult<Vec<(usize, TagDefinitionCsvRow)>> {
-    let mut rdr = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .trim(csv::Trim::All)
-        .flexible(true)
-        .from_reader(reader);
-
-    let headers = rdr.headers()?.clone();
+    let mut rdr = CsvImportReader::new(reader)?;
+    let headers = rdr.headers().clone();
     require_csv_header(&headers, "name")?;
 
     let mut rows = Vec::new();
     for (index, result) in rdr.records().enumerate() {
         let row_number = index + 2;
-        let record = result.map_err(|e| CrmError::Csv(e.to_string()))?;
+        let record = result?;
         let row = tag_definition_row_from_record(&headers, &record);
         if row.name.trim().is_empty() {
             log::debug!("Skipping CSV row with blank tag name");
@@ -1049,20 +1017,15 @@ pub fn parse_tag_definitions_csv_with_mapping<R: Read>(
     reader: R,
     mapping: &ImportColumnMapping,
 ) -> CrmResult<Vec<(usize, TagDefinitionCsvRow)>> {
-    let mut rdr = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .trim(csv::Trim::All)
-        .flexible(true)
-        .from_reader(reader);
-
-    let headers = rdr.headers()?.clone();
+    let mut rdr = CsvImportReader::new(reader)?;
+    let headers = rdr.headers().clone();
     let assignments =
         validate_import_mapping(&headers, mapping, TAG_DEFINITION_IMPORT_TARGET_FIELDS, &[])?;
 
     let mut rows = Vec::new();
     for (index, result) in rdr.records().enumerate() {
         let row_number = index + 2;
-        let record = result.map_err(|e| CrmError::Csv(e.to_string()))?;
+        let record = result?;
         let row = tag_definition_row_from_mapped_record(&record, &assignments);
         if row.name.trim().is_empty() {
             log::debug!("Skipping mapped CSV row with blank tag name");
@@ -1079,13 +1042,8 @@ pub fn parse_tag_definitions_csv_with_mapping<R: Read>(
 pub fn parse_tag_links_csv_with_row_numbers<R: Read>(
     reader: R,
 ) -> CrmResult<Vec<(usize, TagLinkCsvRow)>> {
-    let mut rdr = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .trim(csv::Trim::All)
-        .flexible(true)
-        .from_reader(reader);
-
-    let headers = rdr.headers()?.clone();
+    let mut rdr = CsvImportReader::new(reader)?;
+    let headers = rdr.headers().clone();
     require_csv_header(&headers, "entity_type")?;
     require_csv_header(&headers, "entity_id")?;
     require_csv_header(&headers, "tag_id")?;
@@ -1093,7 +1051,7 @@ pub fn parse_tag_links_csv_with_row_numbers<R: Read>(
     let mut rows = Vec::new();
     for (index, result) in rdr.records().enumerate() {
         let row_number = index + 2;
-        let record = result.map_err(|e| CrmError::Csv(e.to_string()))?;
+        let record = result?;
         rows.push((row_number, tag_link_row_from_record(&headers, &record)));
     }
 
@@ -1106,20 +1064,15 @@ pub fn parse_tag_links_csv_with_mapping<R: Read>(
     reader: R,
     mapping: &ImportColumnMapping,
 ) -> CrmResult<Vec<(usize, TagLinkCsvRow)>> {
-    let mut rdr = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .trim(csv::Trim::All)
-        .flexible(true)
-        .from_reader(reader);
-
-    let headers = rdr.headers()?.clone();
+    let mut rdr = CsvImportReader::new(reader)?;
+    let headers = rdr.headers().clone();
     let assignments =
         validate_import_mapping(&headers, mapping, TAG_LINK_IMPORT_TARGET_FIELDS, &[])?;
 
     let mut rows = Vec::new();
     for (index, result) in rdr.records().enumerate() {
         let row_number = index + 2;
-        let record = result.map_err(|e| CrmError::Csv(e.to_string()))?;
+        let record = result?;
         rows.push((
             row_number,
             tag_link_row_from_mapped_record(&record, &assignments),
@@ -1134,13 +1087,8 @@ pub fn parse_tag_links_csv_with_mapping<R: Read>(
 pub fn parse_custom_field_definitions_csv_with_row_numbers<R: Read>(
     reader: R,
 ) -> CrmResult<Vec<(usize, CustomFieldDefinitionCsvRow)>> {
-    let mut rdr = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .trim(csv::Trim::All)
-        .flexible(true)
-        .from_reader(reader);
-
-    let headers = rdr.headers()?.clone();
+    let mut rdr = CsvImportReader::new(reader)?;
+    let headers = rdr.headers().clone();
     require_csv_header(&headers, "entity_type")?;
     require_csv_header(&headers, "field_name")?;
     require_csv_header(&headers, "field_type")?;
@@ -1148,7 +1096,7 @@ pub fn parse_custom_field_definitions_csv_with_row_numbers<R: Read>(
     let mut rows = Vec::new();
     for (index, result) in rdr.records().enumerate() {
         let row_number = index + 2;
-        let record = result.map_err(|e| CrmError::Csv(e.to_string()))?;
+        let record = result?;
         rows.push((
             row_number,
             custom_field_definition_row_from_record(&headers, &record),
@@ -1167,13 +1115,8 @@ pub fn parse_custom_field_definitions_csv_with_mapping<R: Read>(
     reader: R,
     mapping: &ImportColumnMapping,
 ) -> CrmResult<Vec<(usize, CustomFieldDefinitionCsvRow)>> {
-    let mut rdr = csv::ReaderBuilder::new()
-        .has_headers(true)
-        .trim(csv::Trim::All)
-        .flexible(true)
-        .from_reader(reader);
-
-    let headers = rdr.headers()?.clone();
+    let mut rdr = CsvImportReader::new(reader)?;
+    let headers = rdr.headers().clone();
     let assignments = validate_import_mapping(
         &headers,
         mapping,
@@ -1184,7 +1127,7 @@ pub fn parse_custom_field_definitions_csv_with_mapping<R: Read>(
     let mut rows = Vec::new();
     for (index, result) in rdr.records().enumerate() {
         let row_number = index + 2;
-        let record = result.map_err(|e| CrmError::Csv(e.to_string()))?;
+        let record = result?;
         rows.push((
             row_number,
             custom_field_definition_row_from_mapped_record(&record, &assignments),
@@ -1215,7 +1158,7 @@ pub fn parse_contacts_json_with_row_numbers<R: Read>(
             CrmError::InvalidInput(format!("JSON row {} must be an object", row_number))
         })?;
         let row = contact_row_from_json_object(object, &headers);
-        if row.first_name.trim().is_empty() {
+        if contact_row_missing_first_name(&row) {
             log::debug!("Skipping JSON row with blank first_name");
             continue;
         }
@@ -1257,7 +1200,7 @@ pub fn parse_contacts_json_with_mapping_targets<R: Read>(
             CrmError::InvalidInput(format!("JSON row {} must be an object", row_number))
         })?;
         let row = contact_row_from_mapped_json_object(object, &headers, &assignments);
-        if row.first_name.trim().is_empty() {
+        if contact_row_missing_first_name(&row) {
             log::debug!("Skipping JSON row with blank first_name");
             continue;
         }
@@ -1909,7 +1852,7 @@ fn contact_row_from_record(
     let mut row = default_contact_row();
 
     for (index, header) in headers.iter().enumerate() {
-        let value = record.get(index).unwrap_or_default().trim();
+        let value = record.get(index).unwrap_or_default();
         assign_contact_value(&mut row, header.trim(), value);
     }
 
@@ -1940,7 +1883,7 @@ fn contact_row_from_mapped_record(
         let Some(target) = target.as_deref() else {
             continue;
         };
-        let value = record.get(index).unwrap_or_default().trim();
+        let value = record.get(index).unwrap_or_default();
         assign_contact_value(&mut row, target, value);
     }
 
@@ -1977,8 +1920,16 @@ fn default_contact_row() -> ContactCsvRow {
         city: None,
         country: None,
         notes: None,
+        contact_type: None,
+        lifecycle: None,
+        owner: None,
+        organization_id: None,
         custom_fields: BTreeMap::new(),
     }
+}
+
+fn contact_row_missing_first_name(row: &ContactCsvRow) -> bool {
+    row.first_name.trim().is_empty() && row.contact_type.as_deref() != Some("organization")
 }
 
 fn assign_contact_value(row: &mut ContactCsvRow, target: &str, value: &str) {
@@ -1992,6 +1943,10 @@ fn assign_contact_value(row: &mut ContactCsvRow, target: &str, value: &str) {
         "city" => row.city = optional_csv_value(value),
         "country" => row.country = optional_csv_value(value),
         "notes" => row.notes = optional_csv_value(value),
+        "contact_type" => row.contact_type = optional_csv_value(value),
+        "lifecycle" => row.lifecycle = optional_csv_value(value),
+        "owner" => row.owner = optional_csv_value(value),
+        "organization_id" => row.organization_id = optional_csv_value(value),
         _ if is_custom_field_target(target) => {
             if let Some(value) = optional_csv_value(value) {
                 row.custom_fields.insert(target.to_string(), value);
@@ -2011,7 +1966,7 @@ fn organization_row_from_mapped_record(
         let Some(target) = target.as_deref() else {
             continue;
         };
-        let value = record.get(index).unwrap_or_default().trim();
+        let value = record.get(index).unwrap_or_default();
         assign_organization_value(&mut row, target, value);
     }
 
@@ -2025,7 +1980,7 @@ fn organization_row_from_record(
     let mut row = default_organization_row();
 
     for (index, header) in headers.iter().enumerate() {
-        let value = record.get(index).unwrap_or_default().trim();
+        let value = record.get(index).unwrap_or_default();
         assign_organization_value(&mut row, header.trim(), value);
     }
 
@@ -2108,7 +2063,7 @@ fn deal_row_from_record(headers: &csv::StringRecord, record: &csv::StringRecord)
     let mut row = default_deal_row();
 
     for (index, header) in headers.iter().enumerate() {
-        let value = record.get(index).unwrap_or_default().trim();
+        let value = record.get(index).unwrap_or_default();
         assign_deal_value(&mut row, header.trim(), value);
     }
 
@@ -2139,7 +2094,7 @@ fn deal_row_from_mapped_record(
         let Some(target) = target.as_deref() else {
             continue;
         };
-        let value = record.get(index).unwrap_or_default().trim();
+        let value = record.get(index).unwrap_or_default();
         assign_deal_value(&mut row, target, value);
     }
 
@@ -2172,7 +2127,7 @@ fn activity_row_from_record(
     let mut row = default_activity_row();
 
     for (index, header) in headers.iter().enumerate() {
-        let value = record.get(index).unwrap_or_default().trim();
+        let value = record.get(index).unwrap_or_default();
         assign_activity_value(&mut row, header.trim(), value);
     }
 
@@ -2203,7 +2158,7 @@ fn activity_row_from_mapped_record(
         let Some(target) = target.as_deref() else {
             continue;
         };
-        let value = record.get(index).unwrap_or_default().trim();
+        let value = record.get(index).unwrap_or_default();
         assign_activity_value(&mut row, target, value);
     }
 
@@ -2264,7 +2219,7 @@ fn note_row_from_record(headers: &csv::StringRecord, record: &csv::StringRecord)
     let mut row = default_note_row();
 
     for (index, header) in headers.iter().enumerate() {
-        let value = record.get(index).unwrap_or_default().trim();
+        let value = record.get(index).unwrap_or_default();
         assign_note_value(&mut row, header.trim(), value);
     }
 
@@ -2295,7 +2250,7 @@ fn note_row_from_mapped_record(
         let Some(target) = target.as_deref() else {
             continue;
         };
-        let value = record.get(index).unwrap_or_default().trim();
+        let value = record.get(index).unwrap_or_default();
         assign_note_value(&mut row, target, value);
     }
 
@@ -2344,7 +2299,7 @@ fn tag_definition_row_from_record(
     let mut row = default_tag_definition_row();
 
     for (index, header) in headers.iter().enumerate() {
-        let value = record.get(index).unwrap_or_default().trim();
+        let value = record.get(index).unwrap_or_default();
         assign_tag_definition_value(&mut row, header.trim(), value);
     }
 
@@ -2375,7 +2330,7 @@ fn tag_definition_row_from_mapped_record(
         let Some(target) = target.as_deref() else {
             continue;
         };
-        let value = record.get(index).unwrap_or_default().trim();
+        let value = record.get(index).unwrap_or_default();
         assign_tag_definition_value(&mut row, target, value);
     }
 
@@ -2422,7 +2377,7 @@ fn tag_link_row_from_record(
     let mut row = default_tag_link_row();
 
     for (index, header) in headers.iter().enumerate() {
-        let value = record.get(index).unwrap_or_default().trim();
+        let value = record.get(index).unwrap_or_default();
         assign_tag_link_value(&mut row, header.trim(), value);
     }
 
@@ -2453,7 +2408,7 @@ fn tag_link_row_from_mapped_record(
         let Some(target) = target.as_deref() else {
             continue;
         };
-        let value = record.get(index).unwrap_or_default().trim();
+        let value = record.get(index).unwrap_or_default();
         assign_tag_link_value(&mut row, target, value);
     }
 
@@ -2502,7 +2457,7 @@ fn custom_field_definition_row_from_record(
     let mut row = default_custom_field_definition_row();
 
     for (index, header) in headers.iter().enumerate() {
-        let value = record.get(index).unwrap_or_default().trim();
+        let value = record.get(index).unwrap_or_default();
         assign_custom_field_definition_value(&mut row, header.trim(), value);
     }
 
@@ -2533,7 +2488,7 @@ fn custom_field_definition_row_from_mapped_record(
         let Some(target) = target.as_deref() else {
             continue;
         };
-        let value = record.get(index).unwrap_or_default().trim();
+        let value = record.get(index).unwrap_or_default();
         assign_custom_field_definition_value(&mut row, target, value);
     }
 
@@ -2654,10 +2609,6 @@ fn optional_bool_value(value: &str) -> Option<bool> {
 /// let bytes = write_contacts_csv(&rows).unwrap();
 /// ```
 pub fn write_contacts_csv<W: Write>(writer: W, rows: &[ContactCsvRow]) -> CrmResult<()> {
-    let mut wtr = csv::WriterBuilder::new()
-        .has_headers(false)
-        .from_writer(writer);
-
     let custom_headers = collect_custom_headers(rows.iter().map(|row| &row.custom_fields));
     let mut headers = vec![
         "first_name".to_string(),
@@ -2669,33 +2620,37 @@ pub fn write_contacts_csv<W: Write>(writer: W, rows: &[ContactCsvRow]) -> CrmRes
         "city".to_string(),
         "country".to_string(),
         "notes".to_string(),
+        "contact_type".to_string(),
+        "lifecycle".to_string(),
+        "owner".to_string(),
+        "organization_id".to_string(),
     ];
     headers.extend(custom_headers.iter().cloned());
-    wtr.write_record(&headers)
-        .map_err(|e| CrmError::Csv(e.to_string()))?;
-
-    for row in rows {
+    let rows_as_cells = rows.iter().map(|row| {
         let mut record = vec![
-            row.first_name.clone(),
-            row.last_name.clone().unwrap_or_default(),
-            row.org_name.clone().unwrap_or_default(),
-            row.email.clone().unwrap_or_default(),
-            row.phone.clone().unwrap_or_default(),
-            row.address.clone().unwrap_or_default(),
-            row.city.clone().unwrap_or_default(),
-            row.country.clone().unwrap_or_default(),
-            row.notes.clone().unwrap_or_default(),
+            row.first_name.as_str(),
+            row.last_name.as_deref().unwrap_or_default(),
+            row.org_name.as_deref().unwrap_or_default(),
+            row.email.as_deref().unwrap_or_default(),
+            row.phone.as_deref().unwrap_or_default(),
+            row.address.as_deref().unwrap_or_default(),
+            row.city.as_deref().unwrap_or_default(),
+            row.country.as_deref().unwrap_or_default(),
+            row.notes.as_deref().unwrap_or_default(),
+            row.contact_type.as_deref().unwrap_or_default(),
+            row.lifecycle.as_deref().unwrap_or_default(),
+            row.owner.as_deref().unwrap_or_default(),
+            row.organization_id.as_deref().unwrap_or_default(),
         ];
-        record.extend(
-            custom_headers
-                .iter()
-                .map(|header| row.custom_fields.get(header).cloned().unwrap_or_default()),
-        );
-        wtr.write_record(&record)
-            .map_err(|e| CrmError::Csv(e.to_string()))?;
-    }
-
-    wtr.flush().map_err(|e| CrmError::Csv(e.to_string()))?;
+        record.extend(custom_headers.iter().map(|header| {
+            row.custom_fields
+                .get(header)
+                .map(String::as_str)
+                .unwrap_or_default()
+        }));
+        record
+    });
+    write_reimportable_csv(writer, &headers, rows_as_cells, &[])?;
     log::info!("Wrote {} contact rows to CSV", rows.len());
     Ok(())
 }
@@ -2708,10 +2663,6 @@ pub fn write_contacts_csv<W: Write>(writer: W, rows: &[ContactCsvRow]) -> CrmRes
 ///
 /// Returns [`CrmError::Csv`] if writing fails.
 pub fn write_deals_csv<W: Write>(writer: W, rows: &[DealCsvRow]) -> CrmResult<()> {
-    let mut wtr = csv::WriterBuilder::new()
-        .has_headers(false)
-        .from_writer(writer);
-
     let custom_headers = collect_custom_headers(rows.iter().map(|row| &row.custom_fields));
     let mut headers = vec![
         "title".to_string(),
@@ -2722,28 +2673,24 @@ pub fn write_deals_csv<W: Write>(writer: W, rows: &[DealCsvRow]) -> CrmResult<()
         "notes".to_string(),
     ];
     headers.extend(custom_headers.iter().cloned());
-    wtr.write_record(&headers)
-        .map_err(|e| CrmError::Csv(e.to_string()))?;
-
-    for row in rows {
+    let rows_as_cells = rows.iter().map(|row| {
         let mut record = vec![
-            row.title.clone(),
-            row.value.clone().unwrap_or_default(),
-            row.currency.clone().unwrap_or_default(),
-            row.stage.clone().unwrap_or_default(),
-            row.expected_close.clone().unwrap_or_default(),
-            row.notes.clone().unwrap_or_default(),
+            row.title.as_str(),
+            row.value.as_deref().unwrap_or_default(),
+            row.currency.as_deref().unwrap_or_default(),
+            row.stage.as_deref().unwrap_or_default(),
+            row.expected_close.as_deref().unwrap_or_default(),
+            row.notes.as_deref().unwrap_or_default(),
         ];
-        record.extend(
-            custom_headers
-                .iter()
-                .map(|header| row.custom_fields.get(header).cloned().unwrap_or_default()),
-        );
-        wtr.write_record(&record)
-            .map_err(|e| CrmError::Csv(e.to_string()))?;
-    }
-
-    wtr.flush().map_err(|e| CrmError::Csv(e.to_string()))?;
+        record.extend(custom_headers.iter().map(|header| {
+            row.custom_fields
+                .get(header)
+                .map(String::as_str)
+                .unwrap_or_default()
+        }));
+        record
+    });
+    write_reimportable_csv(writer, &headers, rows_as_cells, &[1])?;
     log::info!("Wrote {} deal rows to CSV", rows.len());
     Ok(())
 }
@@ -2752,10 +2699,6 @@ pub fn write_deals_csv<W: Write>(writer: W, rows: &[DealCsvRow]) -> CrmResult<()
 ///
 /// The output always includes a header row.
 pub fn write_activities_csv<W: Write>(writer: W, rows: &[ActivityCsvRow]) -> CrmResult<()> {
-    let mut wtr = csv::WriterBuilder::new()
-        .has_headers(false)
-        .from_writer(writer);
-
     let custom_headers = collect_custom_headers(rows.iter().map(|row| &row.custom_fields));
     let mut headers = vec![
         "activity_type".to_string(),
@@ -2767,31 +2710,27 @@ pub fn write_activities_csv<W: Write>(writer: W, rows: &[ActivityCsvRow]) -> Crm
         "deal_id".to_string(),
     ];
     headers.extend(custom_headers.iter().cloned());
-    wtr.write_record(&headers)
-        .map_err(|e| CrmError::Csv(e.to_string()))?;
-
-    for row in rows {
+    let rows_as_cells = rows.iter().map(|row| {
         let mut record = vec![
-            row.activity_type.clone(),
-            row.title.clone(),
-            row.description.clone().unwrap_or_default(),
-            row.due_date.clone().unwrap_or_default(),
+            row.activity_type.as_str(),
+            row.title.as_str(),
+            row.description.as_deref().unwrap_or_default(),
+            row.due_date.as_deref().unwrap_or_default(),
             row.completed
-                .map(|completed| completed.to_string())
+                .map(|completed| if completed { "true" } else { "false" })
                 .unwrap_or_default(),
-            row.contact_id.clone().unwrap_or_default(),
-            row.deal_id.clone().unwrap_or_default(),
+            row.contact_id.as_deref().unwrap_or_default(),
+            row.deal_id.as_deref().unwrap_or_default(),
         ];
-        record.extend(
-            custom_headers
-                .iter()
-                .map(|header| row.custom_fields.get(header).cloned().unwrap_or_default()),
-        );
-        wtr.write_record(&record)
-            .map_err(|e| CrmError::Csv(e.to_string()))?;
-    }
-
-    wtr.flush().map_err(|e| CrmError::Csv(e.to_string()))?;
+        record.extend(custom_headers.iter().map(|header| {
+            row.custom_fields
+                .get(header)
+                .map(String::as_str)
+                .unwrap_or_default()
+        }));
+        record
+    });
+    write_reimportable_csv(writer, &headers, rows_as_cells, &[])?;
     log::info!("Wrote {} activity rows to CSV", rows.len());
     Ok(())
 }
@@ -2820,10 +2759,6 @@ where
 ///
 /// Returns [`CrmError::Csv`] if writing fails.
 pub fn write_organizations_csv<W: Write>(writer: W, rows: &[OrganizationCsvRow]) -> CrmResult<()> {
-    let mut wtr = csv::WriterBuilder::new()
-        .has_headers(false)
-        .from_writer(writer);
-
     let custom_headers = collect_custom_headers(rows.iter().map(|row| &row.custom_fields));
     let mut headers = vec![
         "name".to_string(),
@@ -2839,33 +2774,29 @@ pub fn write_organizations_csv<W: Write>(writer: W, rows: &[OrganizationCsvRow])
         "description".to_string(),
     ];
     headers.extend(custom_headers.iter().cloned());
-    wtr.write_record(&headers)
-        .map_err(|e| CrmError::Csv(e.to_string()))?;
-
-    for row in rows {
+    let rows_as_cells = rows.iter().map(|row| {
         let mut record = vec![
-            row.name.clone(),
-            row.email.clone().unwrap_or_default(),
-            row.phone.clone().unwrap_or_default(),
-            row.website.clone().unwrap_or_default(),
-            row.address_line1.clone().unwrap_or_default(),
-            row.address_line2.clone().unwrap_or_default(),
-            row.city.clone().unwrap_or_default(),
-            row.region.clone().unwrap_or_default(),
-            row.country.clone().unwrap_or_default(),
-            row.postal_code.clone().unwrap_or_default(),
-            row.description.clone().unwrap_or_default(),
+            row.name.as_str(),
+            row.email.as_deref().unwrap_or_default(),
+            row.phone.as_deref().unwrap_or_default(),
+            row.website.as_deref().unwrap_or_default(),
+            row.address_line1.as_deref().unwrap_or_default(),
+            row.address_line2.as_deref().unwrap_or_default(),
+            row.city.as_deref().unwrap_or_default(),
+            row.region.as_deref().unwrap_or_default(),
+            row.country.as_deref().unwrap_or_default(),
+            row.postal_code.as_deref().unwrap_or_default(),
+            row.description.as_deref().unwrap_or_default(),
         ];
-        record.extend(
-            custom_headers
-                .iter()
-                .map(|header| row.custom_fields.get(header).cloned().unwrap_or_default()),
-        );
-        wtr.write_record(&record)
-            .map_err(|e| CrmError::Csv(e.to_string()))?;
-    }
-
-    wtr.flush().map_err(|e| CrmError::Csv(e.to_string()))?;
+        record.extend(custom_headers.iter().map(|header| {
+            row.custom_fields
+                .get(header)
+                .map(String::as_str)
+                .unwrap_or_default()
+        }));
+        record
+    });
+    write_reimportable_csv(writer, &headers, rows_as_cells, &[])?;
     log::info!("Wrote {} organization rows to CSV", rows.len());
     Ok(())
 }
@@ -2879,19 +2810,15 @@ pub fn write_organizations_csv<W: Write>(writer: W, rows: &[OrganizationCsvRow])
 ///
 /// Returns [`CrmError::Csv`] if writing fails.
 pub fn write_notes_csv<W: Write>(writer: W, rows: &[NoteCsvRow]) -> CrmResult<()> {
-    let mut wtr = csv::WriterBuilder::new()
-        .has_headers(false)
-        .from_writer(writer);
-
-    wtr.write_record(["entity_type", "entity_id", "content"])
-        .map_err(|e| CrmError::Csv(e.to_string()))?;
-
-    for row in rows {
-        wtr.write_record([&row.entity_type, &row.entity_id, &row.content])
-            .map_err(|e| CrmError::Csv(e.to_string()))?;
-    }
-
-    wtr.flush().map_err(|e| CrmError::Csv(e.to_string()))?;
+    let rows_as_cells = rows
+        .iter()
+        .map(|row| [row.entity_type.as_str(), &row.entity_id, &row.content]);
+    write_reimportable_csv(
+        writer,
+        &["entity_type", "entity_id", "content"],
+        rows_as_cells,
+        &[],
+    )?;
     log::info!("Wrote {} note rows to CSV", rows.len());
     Ok(())
 }
@@ -2903,19 +2830,10 @@ pub fn write_tag_definitions_csv<W: Write>(
     writer: W,
     rows: &[TagDefinitionCsvRow],
 ) -> CrmResult<()> {
-    let mut wtr = csv::WriterBuilder::new()
-        .has_headers(false)
-        .from_writer(writer);
-
-    wtr.write_record(["name", "color"])
-        .map_err(|e| CrmError::Csv(e.to_string()))?;
-
-    for row in rows {
-        wtr.write_record([&row.name, row.color.as_deref().unwrap_or_default()])
-            .map_err(|e| CrmError::Csv(e.to_string()))?;
-    }
-
-    wtr.flush().map_err(|e| CrmError::Csv(e.to_string()))?;
+    let rows_as_cells = rows
+        .iter()
+        .map(|row| [row.name.as_str(), row.color.as_deref().unwrap_or_default()]);
+    write_reimportable_csv(writer, &["name", "color"], rows_as_cells, &[])?;
     log::info!("Wrote {} tag definition rows to CSV", rows.len());
     Ok(())
 }
@@ -2925,19 +2843,15 @@ pub fn write_tag_definitions_csv<W: Write>(
 /// The output always includes local `entity_type`, `entity_id`, and `tag_id`
 /// columns. The format intentionally does not infer portable tag-name identity.
 pub fn write_tag_links_csv<W: Write>(writer: W, rows: &[TagLinkCsvRow]) -> CrmResult<()> {
-    let mut wtr = csv::WriterBuilder::new()
-        .has_headers(false)
-        .from_writer(writer);
-
-    wtr.write_record(["entity_type", "entity_id", "tag_id"])
-        .map_err(|e| CrmError::Csv(e.to_string()))?;
-
-    for row in rows {
-        wtr.write_record([&row.entity_type, &row.entity_id, &row.tag_id])
-            .map_err(|e| CrmError::Csv(e.to_string()))?;
-    }
-
-    wtr.flush().map_err(|e| CrmError::Csv(e.to_string()))?;
+    let rows_as_cells = rows
+        .iter()
+        .map(|row| [row.entity_type.as_str(), &row.entity_id, &row.tag_id]);
+    write_reimportable_csv(
+        writer,
+        &["entity_type", "entity_id", "tag_id"],
+        rows_as_cells,
+        &[],
+    )?;
     log::info!("Wrote {} tag link rows to CSV", rows.len());
     Ok(())
 }
@@ -2950,31 +2864,27 @@ pub fn write_custom_field_definitions_csv<W: Write>(
     writer: W,
     rows: &[CustomFieldDefinitionCsvRow],
 ) -> CrmResult<()> {
-    let mut wtr = csv::WriterBuilder::new()
-        .has_headers(false)
-        .from_writer(writer);
-
-    wtr.write_record([
-        "entity_type",
-        "field_name",
-        "field_type",
-        "field_options",
-        "sort_order",
-    ])
-    .map_err(|e| CrmError::Csv(e.to_string()))?;
-
-    for row in rows {
-        wtr.write_record([
-            &row.entity_type,
+    let rows_as_cells = rows.iter().map(|row| {
+        [
+            row.entity_type.as_str(),
             &row.field_name,
             &row.field_type,
             row.field_options.as_deref().unwrap_or_default(),
             row.sort_order.as_deref().unwrap_or_default(),
-        ])
-        .map_err(|e| CrmError::Csv(e.to_string()))?;
-    }
-
-    wtr.flush().map_err(|e| CrmError::Csv(e.to_string()))?;
+        ]
+    });
+    write_reimportable_csv(
+        writer,
+        &[
+            "entity_type",
+            "field_name",
+            "field_type",
+            "field_options",
+            "sort_order",
+        ],
+        rows_as_cells,
+        &[4],
+    )?;
     log::info!("Wrote {} custom field definition rows to CSV", rows.len());
     Ok(())
 }
@@ -3002,18 +2912,21 @@ pub fn write_audit_log_csv<W: Write>(writer: W, rows: &[AuditLogCsvRow]) -> CrmR
     .map_err(|e| CrmError::Csv(e.to_string()))?;
 
     for row in rows {
-        wtr.write_record([
-            &row.id,
-            &row.actor_type,
-            row.actor_id.as_deref().unwrap_or_default(),
-            &row.action,
-            row.entity_type.as_deref().unwrap_or_default(),
-            row.entity_id.as_deref().unwrap_or_default(),
-            row.before_json.as_deref().unwrap_or_default(),
-            row.after_json.as_deref().unwrap_or_default(),
-            &row.created_at,
-            &row.device_id,
-        ])
+        write_spreadsheet_row(
+            &mut wtr,
+            &[
+                &row.id,
+                &row.actor_type,
+                row.actor_id.as_deref().unwrap_or_default(),
+                &row.action,
+                row.entity_type.as_deref().unwrap_or_default(),
+                row.entity_id.as_deref().unwrap_or_default(),
+                row.before_json.as_deref().unwrap_or_default(),
+                row.after_json.as_deref().unwrap_or_default(),
+                &row.created_at,
+                &row.device_id,
+            ],
+        )
         .map_err(|e| CrmError::Csv(e.to_string()))?;
     }
 
@@ -3049,17 +2962,20 @@ pub fn write_external_clients_csv<W: Write>(
 
     for row in rows {
         let enabled = row.enabled.to_string();
-        wtr.write_record([
-            &row.id,
-            &row.name,
-            &row.client_type,
-            &row.permission_mode,
-            &enabled,
-            &row.created_at,
-            &row.updated_at,
-            row.deleted_at.as_deref().unwrap_or_default(),
-            &row.device_id,
-        ])
+        write_spreadsheet_row(
+            &mut wtr,
+            &[
+                &row.id,
+                &row.name,
+                &row.client_type,
+                &row.permission_mode,
+                &enabled,
+                &row.created_at,
+                &row.updated_at,
+                row.deleted_at.as_deref().unwrap_or_default(),
+                &row.device_id,
+            ],
+        )
         .map_err(|e| CrmError::Csv(e.to_string()))?;
     }
 
@@ -3097,16 +3013,19 @@ pub fn write_external_client_permissions_csv<W: Write>(
         let can_read = row.can_read.to_string();
         let can_write = row.can_write.to_string();
         let requires_confirmation = row.requires_confirmation.to_string();
-        wtr.write_record([
-            &row.id,
-            &row.client_id,
-            &row.tool_name,
-            &can_read,
-            &can_write,
-            &requires_confirmation,
-            &row.created_at,
-            &row.updated_at,
-        ])
+        write_spreadsheet_row(
+            &mut wtr,
+            &[
+                &row.id,
+                &row.client_id,
+                &row.tool_name,
+                &can_read,
+                &can_write,
+                &requires_confirmation,
+                &row.created_at,
+                &row.updated_at,
+            ],
+        )
         .map_err(|e| CrmError::Csv(e.to_string()))?;
     }
 
@@ -3153,26 +3072,29 @@ pub fn write_proposed_actions_csv<W: Write>(
     .map_err(|e| CrmError::Csv(e.to_string()))?;
 
     for row in rows {
-        wtr.write_record([
-            &row.id,
-            row.external_client_id.as_deref().unwrap_or_default(),
-            row.client_id.as_deref().unwrap_or_default(),
-            &row.tool_name,
-            &row.action_type,
-            row.entity_type.as_deref().unwrap_or_default(),
-            row.entity_id.as_deref().unwrap_or_default(),
-            &row.payload_json,
-            &row.input_json,
-            row.proposed_output_json.as_deref().unwrap_or_default(),
-            &row.status,
-            &row.created_at,
-            row.decided_at.as_deref().unwrap_or_default(),
-            row.approved_at.as_deref().unwrap_or_default(),
-            row.rejected_at.as_deref().unwrap_or_default(),
-            row.executed_at.as_deref().unwrap_or_default(),
-            row.error_message.as_deref().unwrap_or_default(),
-            &row.device_id,
-        ])
+        write_spreadsheet_row(
+            &mut wtr,
+            &[
+                &row.id,
+                row.external_client_id.as_deref().unwrap_or_default(),
+                row.client_id.as_deref().unwrap_or_default(),
+                &row.tool_name,
+                &row.action_type,
+                row.entity_type.as_deref().unwrap_or_default(),
+                row.entity_id.as_deref().unwrap_or_default(),
+                &row.payload_json,
+                &row.input_json,
+                row.proposed_output_json.as_deref().unwrap_or_default(),
+                &row.status,
+                &row.created_at,
+                row.decided_at.as_deref().unwrap_or_default(),
+                row.approved_at.as_deref().unwrap_or_default(),
+                row.rejected_at.as_deref().unwrap_or_default(),
+                row.executed_at.as_deref().unwrap_or_default(),
+                row.error_message.as_deref().unwrap_or_default(),
+                &row.device_id,
+            ],
+        )
         .map_err(|e| CrmError::Csv(e.to_string()))?;
     }
 

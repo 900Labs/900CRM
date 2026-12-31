@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { render, screen } from '@testing-library/svelte';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const {
   createActivityMock,
@@ -31,15 +31,16 @@ vi.mock('$lib/api/dashboard', () => ({
 
 vi.mock('$lib/api/activities', () => ({
   createActivity: createActivityMock,
-  listActivities: listActivitiesMock,
+  listAllActivities: listActivitiesMock,
 }));
 
 vi.mock('$lib/api/contacts', () => ({
-  listContacts: listContactsMock,
+  listAllContacts: listContactsMock,
+  MAX_LIST_CONTACTS_PAGE_SIZE: 200,
 }));
 
 vi.mock('$lib/api/deals', () => ({
-  listDeals: listDealsMock,
+  listAllDeals: listDealsMock,
 }));
 
 vi.mock('$lib/stores/activities', () => ({
@@ -64,6 +65,7 @@ vi.mock('$lib/stores/settings', () => ({
 }));
 
 import Dashboard from '../../routes/Dashboard.svelte';
+import { localDayKey } from '$lib/utils/activityDue';
 
 describe('Dashboard loading behavior', () => {
   beforeEach(() => {
@@ -71,12 +73,14 @@ describe('Dashboard loading behavior', () => {
     listActivitiesMock.mockReset();
     listActivitiesMock.mockResolvedValue([]);
     listContactsMock.mockReset();
-    listContactsMock.mockResolvedValue({ contacts: [], total: 0, page: 1, pageSize: 100 });
+    listContactsMock.mockResolvedValue([]);
     listDealsMock.mockReset();
     listDealsMock.mockResolvedValue([]);
     loadUpcomingMock.mockReset();
     openModalMock.mockReset();
   });
+
+  afterEach(() => vi.useRealTimers());
 
   it('renders KPI stats even when upcoming activities are still pending', async () => {
     getDashboardStatsMock.mockResolvedValueOnce({
@@ -99,7 +103,26 @@ describe('Dashboard loading behavior', () => {
     expect(screen.getByText('dashboard.quickActions')).toBeTruthy();
   });
 
+  it('shows an attention loading error when a later activity page cannot be loaded', async () => {
+    getDashboardStatsMock.mockResolvedValueOnce({
+      activeDeals: 1,
+      overdueActivities: 0,
+      pipelineValue: 20,
+      pipelineValueByCurrency: [{ currency: 'USD', dealCount: 1, totalValue: 20 }],
+      totalContacts: 4,
+      upcomingTasks: 2,
+    });
+    listActivitiesMock.mockRejectedValueOnce(new Error('List returned overlapping pages'));
+    loadUpcomingMock.mockResolvedValueOnce(undefined);
+
+    render(Dashboard);
+
+    expect(await screen.findByText('dashboard.attention.loadFailed')).toBeTruthy();
+    expect(screen.getByText('4')).toBeTruthy();
+  });
+
   it('renders overdue and today attention without marking today as overdue', async () => {
+    vi.setSystemTime(new Date(2026, 6, 8, 23, 45));
     getDashboardStatsMock.mockResolvedValueOnce({
       activeDeals: 1,
       overdueActivities: 0,
@@ -130,7 +153,7 @@ describe('Dashboard loading behavior', () => {
         type: 'call',
         subject: 'Today follow-up',
         notes: null,
-        dueDate: new Date().toISOString().slice(0, 10),
+        dueDate: localDayKey(new Date()),
         completedAt: null,
         status: 'pending',
         contactId: null,

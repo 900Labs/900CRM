@@ -5,6 +5,7 @@ use std::{
 };
 
 use crm_core::utils::csv::ImportColumnMapping;
+use crm_core::utils::uuid::new_uuid;
 use crm_core::{
     services::{
         ImportOptions, ImportPreflightReport, ImportResult, ImportRollbackPlan,
@@ -16,6 +17,7 @@ use crm_core::{
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
+use super::path_guard::{validate_selected_path, FileGrants, FileOperation};
 use crate::AppState;
 
 static PRE_IMPORT_BACKUP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -26,43 +28,41 @@ const MAX_IMPORT_FILE_BYTES: u64 = 100 * 1024 * 1024;
 pub struct ImportWithBackupResult {
     pub import: ImportResult,
     pub backup: LocalBackup,
+    pub backup_grant_id: String,
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn read_import_text(file_path: String) -> Result<String, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p,
-        Err(msg) => return Err(msg),
-    };
-    let path = file_path.to_string_lossy().to_string();
-    enforce_size_limit(&path)?;
-    std::fs::read_to_string(&file_path).map_err(|err| format!("Unable to read import file: {err}"))
+pub async fn read_import_text(
+    state: State<'_, AppState>,
+    grant_id: String,
+) -> Result<String, String> {
+    let _session = state.open_session()?;
+    let path = import_file_path(&state.file_grants, &grant_id)?;
+    std::fs::read_to_string(path).map_err(|err| format!("Unable to read import file: {err}"))
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn validate_open_path(file_path: String) -> Result<String, String> {
-    super::path_guard::validate_import_path(&file_path)
-        .map(|path| path.to_string_lossy().to_string())
+pub async fn write_export_text(
+    state: State<'_, AppState>,
+    grant_id: String,
+    contents: String,
+) -> Result<u32, String> {
+    let _session = state.open_session()?;
+    let path = state
+        .file_grants
+        .resolve(&grant_id, FileOperation::ExportText, true)?;
+    write_selected_text_export(&path, &contents)
 }
 
-#[tauri::command(rename_all = "snake_case")]
-pub async fn write_export_text(file_path: String, contents: String) -> Result<u32, String> {
-    let file_path = match super::path_guard::validate_export_path(&file_path) {
-        Ok(path) => path,
-        Err(msg) => return Err(msg),
-    };
+fn write_selected_text_export(path: &Path, contents: &str) -> Result<u32, String> {
     if contents.len() > MAX_IMPORT_FILE_BYTES as usize {
         return Err("Export is too large to write".to_string());
     }
-    if let Some(parent) = file_path.parent() {
-        if !parent.as_os_str().is_empty() && !parent.exists() {
-            std::fs::create_dir_all(parent)
-                .map_err(|err| format!("Unable to create export folder: {err}"))?;
-        }
-    }
-    std::fs::write(&file_path, contents.as_bytes())
-        .map_err(|err| format!("Unable to write export file: {err}"))?;
-    Ok(1)
+    publish_export(path, FileOperation::ExportText, |staging| {
+        std::fs::write(staging, contents.as_bytes())
+            .map_err(|err| format!("Unable to write export file: {err}"))?;
+        Ok(1)
+    })
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -78,14 +78,10 @@ pub async fn rollback_completed_import(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn import_contacts_csv(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     merge_duplicates: Option<bool>,
 ) -> Result<ImportWithBackupResult, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     import_with_pre_import_backup(&state, |core| {
         core.import_contacts_csv_with_options(&file_path, import_options(merge_duplicates))
             .map_err(|e| e.to_string())
@@ -95,15 +91,11 @@ pub async fn import_contacts_csv(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn import_contacts_csv_with_mapping(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     mapping: ImportColumnMapping,
     merge_duplicates: Option<bool>,
 ) -> Result<ImportWithBackupResult, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     import_with_pre_import_backup(&state, |core| {
         core.import_contacts_csv_with_mapping_and_options(
             &file_path,
@@ -117,14 +109,10 @@ pub async fn import_contacts_csv_with_mapping(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn import_contacts_json(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     merge_duplicates: Option<bool>,
 ) -> Result<ImportWithBackupResult, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     import_with_pre_import_backup(&state, |core| {
         core.import_contacts_json_with_options(&file_path, import_options(merge_duplicates))
             .map_err(|e| e.to_string())
@@ -134,15 +122,11 @@ pub async fn import_contacts_json(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn import_contacts_json_with_mapping(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     mapping: ImportColumnMapping,
     merge_duplicates: Option<bool>,
 ) -> Result<ImportWithBackupResult, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     import_with_pre_import_backup(&state, |core| {
         core.import_contacts_json_with_mapping_and_options(
             &file_path,
@@ -156,13 +140,9 @@ pub async fn import_contacts_json_with_mapping(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preview_contacts_json_import(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<JsonImportPreview, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preview_contacts_json_import(&file_path)
         .map_err(|e| e.to_string())
@@ -171,13 +151,9 @@ pub async fn preview_contacts_json_import(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preflight_contacts_csv_import(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<ImportPreflightReport, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preflight_contacts_csv_import(&file_path)
         .map_err(|e| e.to_string())
@@ -186,14 +162,10 @@ pub async fn preflight_contacts_csv_import(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preflight_contacts_csv_import_with_mapping(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     mapping: ImportColumnMapping,
 ) -> Result<ImportPreflightReport, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preflight_contacts_csv_import_with_mapping(&file_path, mapping)
         .map_err(|e| e.to_string())
@@ -202,13 +174,9 @@ pub async fn preflight_contacts_csv_import_with_mapping(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preflight_contacts_json_import(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<ImportPreflightReport, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preflight_contacts_json_import(&file_path)
         .map_err(|e| e.to_string())
@@ -217,14 +185,10 @@ pub async fn preflight_contacts_json_import(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preflight_contacts_json_import_with_mapping(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     mapping: ImportColumnMapping,
 ) -> Result<ImportPreflightReport, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preflight_contacts_json_import_with_mapping(&file_path, mapping)
         .map_err(|e| e.to_string())
@@ -233,154 +197,98 @@ pub async fn preflight_contacts_json_import_with_mapping(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn export_contacts_csv(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<u32, String> {
-    let file_path = match super::path_guard::validate_export_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    let core = super::lock_core(&state)?;
-    core.export_contacts_csv(&file_path)
-        .map_err(|e| e.to_string())
+    export_selected_file(&state, &grant_id, CrmCore::export_contacts_csv)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn export_contacts_json(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<u32, String> {
-    let file_path = match super::path_guard::validate_export_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    let core = super::lock_core(&state)?;
-    core.export_contacts_json(&file_path)
-        .map_err(|e| e.to_string())
+    export_selected_file(&state, &grant_id, CrmCore::export_contacts_json)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn export_audit_log_csv(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<u32, String> {
-    let file_path = match super::path_guard::validate_export_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    let core = super::lock_core(&state)?;
-    core.export_audit_log_csv(&file_path)
-        .map_err(|e| e.to_string())
+    export_selected_file(&state, &grant_id, CrmCore::export_audit_log_csv)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn export_audit_log_json(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<u32, String> {
-    let file_path = match super::path_guard::validate_export_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    let core = super::lock_core(&state)?;
-    core.export_audit_log_json(&file_path)
-        .map_err(|e| e.to_string())
+    export_selected_file(&state, &grant_id, CrmCore::export_audit_log_json)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn export_proposed_actions_csv(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<u32, String> {
-    let file_path = match super::path_guard::validate_export_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    let core = super::lock_core(&state)?;
-    core.export_proposed_actions_csv(&file_path)
-        .map_err(|e| e.to_string())
+    export_selected_file(&state, &grant_id, CrmCore::export_proposed_actions_csv)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn export_proposed_actions_json(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<u32, String> {
-    let file_path = match super::path_guard::validate_export_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    let core = super::lock_core(&state)?;
-    core.export_proposed_actions_json(&file_path)
-        .map_err(|e| e.to_string())
+    export_selected_file(&state, &grant_id, CrmCore::export_proposed_actions_json)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn export_external_clients_csv(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<u32, String> {
-    let file_path = match super::path_guard::validate_export_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    let core = super::lock_core(&state)?;
-    core.export_external_clients_csv(&file_path)
-        .map_err(|e| e.to_string())
+    export_selected_file(&state, &grant_id, CrmCore::export_external_clients_csv)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn export_external_clients_json(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<u32, String> {
-    let file_path = match super::path_guard::validate_export_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    let core = super::lock_core(&state)?;
-    core.export_external_clients_json(&file_path)
-        .map_err(|e| e.to_string())
+    export_selected_file(&state, &grant_id, CrmCore::export_external_clients_json)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn export_external_client_permissions_csv(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<u32, String> {
-    let file_path = match super::path_guard::validate_export_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    let core = super::lock_core(&state)?;
-    core.export_external_client_permissions_csv(&file_path)
-        .map_err(|e| e.to_string())
+    export_selected_file(
+        &state,
+        &grant_id,
+        CrmCore::export_external_client_permissions_csv,
+    )
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn export_external_client_permissions_json(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<u32, String> {
-    let file_path = match super::path_guard::validate_export_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    let core = super::lock_core(&state)?;
-    core.export_external_client_permissions_json(&file_path)
-        .map_err(|e| e.to_string())
+    export_selected_file(
+        &state,
+        &grant_id,
+        CrmCore::export_external_client_permissions_json,
+    )
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn import_deals_csv(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     merge_duplicates: Option<bool>,
 ) -> Result<ImportWithBackupResult, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     import_with_pre_import_backup(&state, |core| {
         core.import_deals_csv_with_options(&file_path, import_options(merge_duplicates))
             .map_err(|e| e.to_string())
@@ -390,15 +298,11 @@ pub async fn import_deals_csv(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn import_deals_csv_with_mapping(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     mapping: ImportColumnMapping,
     merge_duplicates: Option<bool>,
 ) -> Result<ImportWithBackupResult, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     import_with_pre_import_backup(&state, |core| {
         core.import_deals_csv_with_mapping_and_options(
             &file_path,
@@ -412,14 +316,10 @@ pub async fn import_deals_csv_with_mapping(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn import_deals_json(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     merge_duplicates: Option<bool>,
 ) -> Result<ImportWithBackupResult, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     import_with_pre_import_backup(&state, |core| {
         core.import_deals_json_with_options(&file_path, import_options(merge_duplicates))
             .map_err(|e| e.to_string())
@@ -429,15 +329,11 @@ pub async fn import_deals_json(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn import_deals_json_with_mapping(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     mapping: ImportColumnMapping,
     merge_duplicates: Option<bool>,
 ) -> Result<ImportWithBackupResult, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     import_with_pre_import_backup(&state, |core| {
         core.import_deals_json_with_mapping_and_options(
             &file_path,
@@ -451,13 +347,9 @@ pub async fn import_deals_json_with_mapping(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preview_deals_json_import(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<JsonImportPreview, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preview_deals_json_import(&file_path)
         .map_err(|e| e.to_string())
@@ -466,13 +358,9 @@ pub async fn preview_deals_json_import(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preflight_deals_csv_import(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<ImportPreflightReport, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preflight_deals_csv_import(&file_path)
         .map_err(|e| e.to_string())
@@ -481,14 +369,10 @@ pub async fn preflight_deals_csv_import(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preflight_deals_csv_import_with_mapping(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     mapping: ImportColumnMapping,
 ) -> Result<ImportPreflightReport, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preflight_deals_csv_import_with_mapping(&file_path, mapping)
         .map_err(|e| e.to_string())
@@ -497,13 +381,9 @@ pub async fn preflight_deals_csv_import_with_mapping(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preflight_deals_json_import(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<ImportPreflightReport, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preflight_deals_json_import(&file_path)
         .map_err(|e| e.to_string())
@@ -512,57 +392,35 @@ pub async fn preflight_deals_json_import(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preflight_deals_json_import_with_mapping(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     mapping: ImportColumnMapping,
 ) -> Result<ImportPreflightReport, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preflight_deals_json_import_with_mapping(&file_path, mapping)
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn export_deals_csv(
-    state: State<'_, AppState>,
-    file_path: String,
-) -> Result<u32, String> {
-    let file_path = match super::path_guard::validate_export_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    let core = super::lock_core(&state)?;
-    core.export_deals_csv(&file_path).map_err(|e| e.to_string())
+pub async fn export_deals_csv(state: State<'_, AppState>, grant_id: String) -> Result<u32, String> {
+    export_selected_file(&state, &grant_id, CrmCore::export_deals_csv)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn export_deals_json(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<u32, String> {
-    let file_path = match super::path_guard::validate_export_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    let core = super::lock_core(&state)?;
-    core.export_deals_json(&file_path)
-        .map_err(|e| e.to_string())
+    export_selected_file(&state, &grant_id, CrmCore::export_deals_json)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn import_activities_csv(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     merge_duplicates: Option<bool>,
 ) -> Result<ImportWithBackupResult, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     import_with_pre_import_backup(&state, |core| {
         core.import_activities_csv_with_options(&file_path, import_options(merge_duplicates))
             .map_err(|e| e.to_string())
@@ -572,15 +430,11 @@ pub async fn import_activities_csv(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn import_activities_csv_with_mapping(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     mapping: ImportColumnMapping,
     merge_duplicates: Option<bool>,
 ) -> Result<ImportWithBackupResult, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     import_with_pre_import_backup(&state, |core| {
         core.import_activities_csv_with_mapping_and_options(
             &file_path,
@@ -594,14 +448,10 @@ pub async fn import_activities_csv_with_mapping(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn import_activities_json(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     merge_duplicates: Option<bool>,
 ) -> Result<ImportWithBackupResult, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     import_with_pre_import_backup(&state, |core| {
         core.import_activities_json_with_options(&file_path, import_options(merge_duplicates))
             .map_err(|e| e.to_string())
@@ -611,15 +461,11 @@ pub async fn import_activities_json(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn import_activities_json_with_mapping(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     mapping: ImportColumnMapping,
     merge_duplicates: Option<bool>,
 ) -> Result<ImportWithBackupResult, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     import_with_pre_import_backup(&state, |core| {
         core.import_activities_json_with_mapping_and_options(
             &file_path,
@@ -633,13 +479,9 @@ pub async fn import_activities_json_with_mapping(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preview_activities_json_import(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<JsonImportPreview, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preview_activities_json_import(&file_path)
         .map_err(|e| e.to_string())
@@ -648,13 +490,9 @@ pub async fn preview_activities_json_import(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preflight_activities_csv_import(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<ImportPreflightReport, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preflight_activities_csv_import(&file_path)
         .map_err(|e| e.to_string())
@@ -663,14 +501,10 @@ pub async fn preflight_activities_csv_import(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preflight_activities_csv_import_with_mapping(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     mapping: ImportColumnMapping,
 ) -> Result<ImportPreflightReport, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preflight_activities_csv_import_with_mapping(&file_path, mapping)
         .map_err(|e| e.to_string())
@@ -679,13 +513,9 @@ pub async fn preflight_activities_csv_import_with_mapping(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preflight_activities_json_import(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<ImportPreflightReport, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preflight_activities_json_import(&file_path)
         .map_err(|e| e.to_string())
@@ -694,14 +524,10 @@ pub async fn preflight_activities_json_import(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preflight_activities_json_import_with_mapping(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     mapping: ImportColumnMapping,
 ) -> Result<ImportPreflightReport, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preflight_activities_json_import_with_mapping(&file_path, mapping)
         .map_err(|e| e.to_string())
@@ -710,42 +536,26 @@ pub async fn preflight_activities_json_import_with_mapping(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn export_activities_csv(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<u32, String> {
-    let file_path = match super::path_guard::validate_export_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    let core = super::lock_core(&state)?;
-    core.export_activities_csv(&file_path)
-        .map_err(|e| e.to_string())
+    export_selected_file(&state, &grant_id, CrmCore::export_activities_csv)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn export_activities_json(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<u32, String> {
-    let file_path = match super::path_guard::validate_export_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    let core = super::lock_core(&state)?;
-    core.export_activities_json(&file_path)
-        .map_err(|e| e.to_string())
+    export_selected_file(&state, &grant_id, CrmCore::export_activities_json)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn import_notes_csv(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     merge_duplicates: Option<bool>,
 ) -> Result<ImportWithBackupResult, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     import_with_pre_import_backup(&state, |core| {
         core.import_notes_csv_with_options(&file_path, import_options(merge_duplicates))
             .map_err(|e| e.to_string())
@@ -755,15 +565,11 @@ pub async fn import_notes_csv(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn import_notes_csv_with_mapping(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     mapping: ImportColumnMapping,
     merge_duplicates: Option<bool>,
 ) -> Result<ImportWithBackupResult, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     import_with_pre_import_backup(&state, |core| {
         core.import_notes_csv_with_mapping_and_options(
             &file_path,
@@ -777,14 +583,10 @@ pub async fn import_notes_csv_with_mapping(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn import_notes_json(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     merge_duplicates: Option<bool>,
 ) -> Result<ImportWithBackupResult, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     import_with_pre_import_backup(&state, |core| {
         core.import_notes_json_with_options(&file_path, import_options(merge_duplicates))
             .map_err(|e| e.to_string())
@@ -794,15 +596,11 @@ pub async fn import_notes_json(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn import_notes_json_with_mapping(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     mapping: ImportColumnMapping,
     merge_duplicates: Option<bool>,
 ) -> Result<ImportWithBackupResult, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     import_with_pre_import_backup(&state, |core| {
         core.import_notes_json_with_mapping_and_options(
             &file_path,
@@ -816,13 +614,9 @@ pub async fn import_notes_json_with_mapping(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preview_notes_json_import(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<JsonImportPreview, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preview_notes_json_import(&file_path)
         .map_err(|e| e.to_string())
@@ -831,13 +625,9 @@ pub async fn preview_notes_json_import(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preflight_notes_csv_import(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<ImportPreflightReport, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preflight_notes_csv_import(&file_path)
         .map_err(|e| e.to_string())
@@ -846,14 +636,10 @@ pub async fn preflight_notes_csv_import(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preflight_notes_csv_import_with_mapping(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     mapping: ImportColumnMapping,
 ) -> Result<ImportPreflightReport, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preflight_notes_csv_import_with_mapping(&file_path, mapping)
         .map_err(|e| e.to_string())
@@ -862,13 +648,9 @@ pub async fn preflight_notes_csv_import_with_mapping(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preflight_notes_json_import(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<ImportPreflightReport, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preflight_notes_json_import(&file_path)
         .map_err(|e| e.to_string())
@@ -877,57 +659,35 @@ pub async fn preflight_notes_json_import(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preflight_notes_json_import_with_mapping(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     mapping: ImportColumnMapping,
 ) -> Result<ImportPreflightReport, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preflight_notes_json_import_with_mapping(&file_path, mapping)
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn export_notes_csv(
-    state: State<'_, AppState>,
-    file_path: String,
-) -> Result<u32, String> {
-    let file_path = match super::path_guard::validate_export_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    let core = super::lock_core(&state)?;
-    core.export_notes_csv(&file_path).map_err(|e| e.to_string())
+pub async fn export_notes_csv(state: State<'_, AppState>, grant_id: String) -> Result<u32, String> {
+    export_selected_file(&state, &grant_id, CrmCore::export_notes_csv)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn export_notes_json(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<u32, String> {
-    let file_path = match super::path_guard::validate_export_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    let core = super::lock_core(&state)?;
-    core.export_notes_json(&file_path)
-        .map_err(|e| e.to_string())
+    export_selected_file(&state, &grant_id, CrmCore::export_notes_json)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn import_tag_definitions_csv(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     merge_duplicates: Option<bool>,
 ) -> Result<ImportWithBackupResult, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     import_with_pre_import_backup(&state, |core| {
         core.import_tag_definitions_csv_with_options(&file_path, import_options(merge_duplicates))
             .map_err(|e| e.to_string())
@@ -937,15 +697,11 @@ pub async fn import_tag_definitions_csv(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn import_tag_definitions_csv_with_mapping(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     mapping: ImportColumnMapping,
     merge_duplicates: Option<bool>,
 ) -> Result<ImportWithBackupResult, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     import_with_pre_import_backup(&state, |core| {
         core.import_tag_definitions_csv_with_mapping_and_options(
             &file_path,
@@ -959,14 +715,10 @@ pub async fn import_tag_definitions_csv_with_mapping(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn import_tag_definitions_json(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     merge_duplicates: Option<bool>,
 ) -> Result<ImportWithBackupResult, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     import_with_pre_import_backup(&state, |core| {
         core.import_tag_definitions_json_with_options(&file_path, import_options(merge_duplicates))
             .map_err(|e| e.to_string())
@@ -976,15 +728,11 @@ pub async fn import_tag_definitions_json(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn import_tag_definitions_json_with_mapping(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     mapping: ImportColumnMapping,
     merge_duplicates: Option<bool>,
 ) -> Result<ImportWithBackupResult, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     import_with_pre_import_backup(&state, |core| {
         core.import_tag_definitions_json_with_mapping_and_options(
             &file_path,
@@ -998,13 +746,9 @@ pub async fn import_tag_definitions_json_with_mapping(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preview_tag_definitions_json_import(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<JsonImportPreview, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preview_tag_definitions_json_import(&file_path)
         .map_err(|e| e.to_string())
@@ -1013,13 +757,9 @@ pub async fn preview_tag_definitions_json_import(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preflight_tag_definitions_csv_import(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<ImportPreflightReport, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preflight_tag_definitions_csv_import(&file_path)
         .map_err(|e| e.to_string())
@@ -1028,14 +768,10 @@ pub async fn preflight_tag_definitions_csv_import(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preflight_tag_definitions_csv_import_with_mapping(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     mapping: ImportColumnMapping,
 ) -> Result<ImportPreflightReport, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preflight_tag_definitions_csv_import_with_mapping(&file_path, mapping)
         .map_err(|e| e.to_string())
@@ -1044,13 +780,9 @@ pub async fn preflight_tag_definitions_csv_import_with_mapping(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preflight_tag_definitions_json_import(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<ImportPreflightReport, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preflight_tag_definitions_json_import(&file_path)
         .map_err(|e| e.to_string())
@@ -1059,14 +791,10 @@ pub async fn preflight_tag_definitions_json_import(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preflight_tag_definitions_json_import_with_mapping(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     mapping: ImportColumnMapping,
 ) -> Result<ImportPreflightReport, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preflight_tag_definitions_json_import_with_mapping(&file_path, mapping)
         .map_err(|e| e.to_string())
@@ -1075,42 +803,26 @@ pub async fn preflight_tag_definitions_json_import_with_mapping(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn export_tag_definitions_csv(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<u32, String> {
-    let file_path = match super::path_guard::validate_export_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    let core = super::lock_core(&state)?;
-    core.export_tag_definitions_csv(&file_path)
-        .map_err(|e| e.to_string())
+    export_selected_file(&state, &grant_id, CrmCore::export_tag_definitions_csv)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn export_tag_definitions_json(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<u32, String> {
-    let file_path = match super::path_guard::validate_export_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    let core = super::lock_core(&state)?;
-    core.export_tag_definitions_json(&file_path)
-        .map_err(|e| e.to_string())
+    export_selected_file(&state, &grant_id, CrmCore::export_tag_definitions_json)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn import_custom_field_definitions_csv(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     merge_duplicates: Option<bool>,
 ) -> Result<ImportWithBackupResult, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     import_with_pre_import_backup(&state, |core| {
         core.import_custom_field_definitions_csv_with_options(
             &file_path,
@@ -1123,15 +835,11 @@ pub async fn import_custom_field_definitions_csv(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn import_custom_field_definitions_csv_with_mapping(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     mapping: ImportColumnMapping,
     merge_duplicates: Option<bool>,
 ) -> Result<ImportWithBackupResult, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     import_with_pre_import_backup(&state, |core| {
         core.import_custom_field_definitions_csv_with_mapping_and_options(
             &file_path,
@@ -1145,14 +853,10 @@ pub async fn import_custom_field_definitions_csv_with_mapping(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn import_custom_field_definitions_json(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     merge_duplicates: Option<bool>,
 ) -> Result<ImportWithBackupResult, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     import_with_pre_import_backup(&state, |core| {
         core.import_custom_field_definitions_json_with_options(
             &file_path,
@@ -1165,15 +869,11 @@ pub async fn import_custom_field_definitions_json(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn import_custom_field_definitions_json_with_mapping(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     mapping: ImportColumnMapping,
     merge_duplicates: Option<bool>,
 ) -> Result<ImportWithBackupResult, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     import_with_pre_import_backup(&state, |core| {
         core.import_custom_field_definitions_json_with_mapping_and_options(
             &file_path,
@@ -1187,13 +887,9 @@ pub async fn import_custom_field_definitions_json_with_mapping(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preview_custom_field_definitions_json_import(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<JsonImportPreview, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preview_custom_field_definitions_json_import(&file_path)
         .map_err(|e| e.to_string())
@@ -1202,13 +898,9 @@ pub async fn preview_custom_field_definitions_json_import(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preflight_custom_field_definitions_csv_import(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<ImportPreflightReport, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preflight_custom_field_definitions_csv_import(&file_path)
         .map_err(|e| e.to_string())
@@ -1217,14 +909,10 @@ pub async fn preflight_custom_field_definitions_csv_import(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preflight_custom_field_definitions_csv_import_with_mapping(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     mapping: ImportColumnMapping,
 ) -> Result<ImportPreflightReport, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preflight_custom_field_definitions_csv_import_with_mapping(&file_path, mapping)
         .map_err(|e| e.to_string())
@@ -1233,13 +921,9 @@ pub async fn preflight_custom_field_definitions_csv_import_with_mapping(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preflight_custom_field_definitions_json_import(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<ImportPreflightReport, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preflight_custom_field_definitions_json_import(&file_path)
         .map_err(|e| e.to_string())
@@ -1248,14 +932,10 @@ pub async fn preflight_custom_field_definitions_json_import(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preflight_custom_field_definitions_json_import_with_mapping(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     mapping: ImportColumnMapping,
 ) -> Result<ImportPreflightReport, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preflight_custom_field_definitions_json_import_with_mapping(&file_path, mapping)
         .map_err(|e| e.to_string())
@@ -1264,42 +944,34 @@ pub async fn preflight_custom_field_definitions_json_import_with_mapping(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn export_custom_field_definitions_csv(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<u32, String> {
-    let file_path = match super::path_guard::validate_export_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    let core = super::lock_core(&state)?;
-    core.export_custom_field_definitions_csv(&file_path)
-        .map_err(|e| e.to_string())
+    export_selected_file(
+        &state,
+        &grant_id,
+        CrmCore::export_custom_field_definitions_csv,
+    )
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn export_custom_field_definitions_json(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<u32, String> {
-    let file_path = match super::path_guard::validate_export_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    let core = super::lock_core(&state)?;
-    core.export_custom_field_definitions_json(&file_path)
-        .map_err(|e| e.to_string())
+    export_selected_file(
+        &state,
+        &grant_id,
+        CrmCore::export_custom_field_definitions_json,
+    )
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn import_tag_links_csv(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     merge_duplicates: Option<bool>,
 ) -> Result<ImportWithBackupResult, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     import_with_pre_import_backup(&state, |core| {
         core.import_tag_links_csv_with_options(&file_path, import_options(merge_duplicates))
             .map_err(|e| e.to_string())
@@ -1309,15 +981,11 @@ pub async fn import_tag_links_csv(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn import_tag_links_csv_with_mapping(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     mapping: ImportColumnMapping,
     merge_duplicates: Option<bool>,
 ) -> Result<ImportWithBackupResult, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     import_with_pre_import_backup(&state, |core| {
         core.import_tag_links_csv_with_mapping_and_options(
             &file_path,
@@ -1331,14 +999,10 @@ pub async fn import_tag_links_csv_with_mapping(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn import_tag_links_json(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     merge_duplicates: Option<bool>,
 ) -> Result<ImportWithBackupResult, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     import_with_pre_import_backup(&state, |core| {
         core.import_tag_links_json_with_options(&file_path, import_options(merge_duplicates))
             .map_err(|e| e.to_string())
@@ -1348,15 +1012,11 @@ pub async fn import_tag_links_json(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn import_tag_links_json_with_mapping(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     mapping: ImportColumnMapping,
     merge_duplicates: Option<bool>,
 ) -> Result<ImportWithBackupResult, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     import_with_pre_import_backup(&state, |core| {
         core.import_tag_links_json_with_mapping_and_options(
             &file_path,
@@ -1370,13 +1030,9 @@ pub async fn import_tag_links_json_with_mapping(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preview_tag_links_json_import(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<JsonImportPreview, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preview_tag_links_json_import(&file_path)
         .map_err(|e| e.to_string())
@@ -1385,13 +1041,9 @@ pub async fn preview_tag_links_json_import(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preflight_tag_links_csv_import(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<ImportPreflightReport, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preflight_tag_links_csv_import(&file_path)
         .map_err(|e| e.to_string())
@@ -1400,14 +1052,10 @@ pub async fn preflight_tag_links_csv_import(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preflight_tag_links_csv_import_with_mapping(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     mapping: ImportColumnMapping,
 ) -> Result<ImportPreflightReport, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preflight_tag_links_csv_import_with_mapping(&file_path, mapping)
         .map_err(|e| e.to_string())
@@ -1416,13 +1064,9 @@ pub async fn preflight_tag_links_csv_import_with_mapping(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preflight_tag_links_json_import(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<ImportPreflightReport, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preflight_tag_links_json_import(&file_path)
         .map_err(|e| e.to_string())
@@ -1431,14 +1075,10 @@ pub async fn preflight_tag_links_json_import(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preflight_tag_links_json_import_with_mapping(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     mapping: ImportColumnMapping,
 ) -> Result<ImportPreflightReport, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preflight_tag_links_json_import_with_mapping(&file_path, mapping)
         .map_err(|e| e.to_string())
@@ -1447,42 +1087,26 @@ pub async fn preflight_tag_links_json_import_with_mapping(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn export_tag_links_csv(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<u32, String> {
-    let file_path = match super::path_guard::validate_export_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    let core = super::lock_core(&state)?;
-    core.export_tag_links_csv(&file_path)
-        .map_err(|e| e.to_string())
+    export_selected_file(&state, &grant_id, CrmCore::export_tag_links_csv)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn export_tag_links_json(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<u32, String> {
-    let file_path = match super::path_guard::validate_export_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    let core = super::lock_core(&state)?;
-    core.export_tag_links_json(&file_path)
-        .map_err(|e| e.to_string())
+    export_selected_file(&state, &grant_id, CrmCore::export_tag_links_json)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn import_organizations_csv(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     merge_duplicates: Option<bool>,
 ) -> Result<ImportWithBackupResult, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     import_with_pre_import_backup(&state, |core| {
         core.import_organizations_csv_with_options(&file_path, import_options(merge_duplicates))
             .map_err(|e| e.to_string())
@@ -1492,15 +1116,11 @@ pub async fn import_organizations_csv(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn import_organizations_csv_with_mapping(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     mapping: ImportColumnMapping,
     merge_duplicates: Option<bool>,
 ) -> Result<ImportWithBackupResult, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     import_with_pre_import_backup(&state, |core| {
         core.import_organizations_csv_with_mapping_and_options(
             &file_path,
@@ -1514,14 +1134,10 @@ pub async fn import_organizations_csv_with_mapping(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn import_organizations_json(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     merge_duplicates: Option<bool>,
 ) -> Result<ImportWithBackupResult, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     import_with_pre_import_backup(&state, |core| {
         core.import_organizations_json_with_options(&file_path, import_options(merge_duplicates))
             .map_err(|e| e.to_string())
@@ -1531,15 +1147,11 @@ pub async fn import_organizations_json(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn import_organizations_json_with_mapping(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     mapping: ImportColumnMapping,
     merge_duplicates: Option<bool>,
 ) -> Result<ImportWithBackupResult, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     import_with_pre_import_backup(&state, |core| {
         core.import_organizations_json_with_mapping_and_options(
             &file_path,
@@ -1553,13 +1165,9 @@ pub async fn import_organizations_json_with_mapping(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preview_organizations_json_import(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<JsonImportPreview, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preview_organizations_json_import(&file_path)
         .map_err(|e| e.to_string())
@@ -1568,13 +1176,9 @@ pub async fn preview_organizations_json_import(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preflight_organizations_csv_import(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<ImportPreflightReport, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preflight_organizations_csv_import(&file_path)
         .map_err(|e| e.to_string())
@@ -1583,14 +1187,10 @@ pub async fn preflight_organizations_csv_import(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preflight_organizations_csv_import_with_mapping(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     mapping: ImportColumnMapping,
 ) -> Result<ImportPreflightReport, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preflight_organizations_csv_import_with_mapping(&file_path, mapping)
         .map_err(|e| e.to_string())
@@ -1599,13 +1199,9 @@ pub async fn preflight_organizations_csv_import_with_mapping(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preflight_organizations_json_import(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<ImportPreflightReport, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preflight_organizations_json_import(&file_path)
         .map_err(|e| e.to_string())
@@ -1614,14 +1210,10 @@ pub async fn preflight_organizations_json_import(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn preflight_organizations_json_import_with_mapping(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
     mapping: ImportColumnMapping,
 ) -> Result<ImportPreflightReport, String> {
-    let file_path = match super::path_guard::validate_import_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    enforce_size_limit(&file_path)?;
+    let file_path = import_file_path(&state.file_grants, &grant_id)?;
     let core = super::lock_core(&state)?;
     core.preflight_organizations_json_import_with_mapping(&file_path, mapping)
         .map_err(|e| e.to_string())
@@ -1630,29 +1222,17 @@ pub async fn preflight_organizations_json_import_with_mapping(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn export_organizations_csv(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<u32, String> {
-    let file_path = match super::path_guard::validate_export_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    let core = super::lock_core(&state)?;
-    core.export_organizations_csv(&file_path)
-        .map_err(|e| e.to_string())
+    export_selected_file(&state, &grant_id, CrmCore::export_organizations_csv)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn export_organizations_json(
     state: State<'_, AppState>,
-    file_path: String,
+    grant_id: String,
 ) -> Result<u32, String> {
-    let file_path = match super::path_guard::validate_export_path(&file_path) {
-        Ok(p) => p.to_string_lossy().to_string(),
-        Err(msg) => return Err(msg),
-    };
-    let core = super::lock_core(&state)?;
-    core.export_organizations_json(&file_path)
-        .map_err(|e| e.to_string())
+    export_selected_file(&state, &grant_id, CrmCore::export_organizations_json)
 }
 
 fn import_with_pre_import_backup<F>(
@@ -1663,17 +1243,81 @@ where
     F: FnOnce(&mut CrmCore) -> Result<ImportResult, String>,
 {
     let mut core = super::lock_core(state)?;
-    let backup_dir = next_pre_import_backup_dir(&state.data_dir)?;
-    create_backup_then_import(&mut core, &backup_dir, import)
+    let validate_backup_folder = |path: &Path| {
+        validate_selected_path(path, FileOperation::BackupCreate)
+            .map_err(|error| format!("Import requires a local pre-import backup folder: {error}"))
+    };
+    let data_dir = validate_backup_folder(&state.data_dir)?;
+    let backup_root = data_dir.join("pre-import-backups");
+    match std::fs::create_dir(&backup_root) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => {
+            return Err(format!(
+                "Unable to create the pre-import backup folder: {error}"
+            ))
+        }
+    }
+    validate_backup_folder(&backup_root)?;
+    let backup_dir = next_pre_import_backup_dir(&data_dir)?;
+    create_backup_then_import(&mut core, &backup_dir, &state.file_grants, import)
+}
+
+fn import_file_path(grants: &FileGrants, grant_id: &str) -> Result<String, String> {
+    let path = grants.resolve(grant_id, FileOperation::Import, false)?;
+    enforce_size_limit(&path)?;
+    path.into_os_string()
+        .into_string()
+        .map_err(|_| "Unsupported path".into())
+}
+
+fn export_selected_file<F>(
+    state: &State<'_, AppState>,
+    grant_id: &str,
+    export: F,
+) -> Result<u32, String>
+where
+    F: FnOnce(&CrmCore, &str) -> crm_core::result::CrmResult<u32>,
+{
+    let core = super::lock_core(state)?;
+    let path = state
+        .file_grants
+        .resolve(grant_id, FileOperation::Export, true)?;
+    publish_export(&path, FileOperation::Export, |staging| {
+        let staging = staging
+            .to_str()
+            .ok_or_else(|| "Unsupported path".to_string())?;
+        export(&core, staging).map_err(|error| error.to_string())
+    })
+}
+
+fn publish_export<F>(path: &Path, operation: FileOperation, write: F) -> Result<u32, String>
+where
+    F: FnOnce(&Path) -> Result<u32, String>,
+{
+    let path = validate_selected_path(path, operation)?;
+    let staging = path.with_file_name(format!(".900crm-export-{}.tmp", new_uuid()));
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&staging)
+        .map_err(|error| format!("Unable to stage export: {error}"))?;
+    let result = write(&staging).and_then(|rows| {
+        validate_selected_path(&path, operation)?;
+        std::fs::rename(&staging, &path)
+            .map_err(|error| format!("Unable to save export: {error}"))?;
+        Ok(rows)
+    });
+    if result.is_err() {
+        let _ = std::fs::remove_file(staging);
+    }
+    result
 }
 
 /// Rejects import paths that are not regular files or that exceed the size cap.
-fn enforce_size_limit(path: &str) -> Result<(), String> {
-    use std::fs;
-    let meta = match fs::metadata(path) {
-        Ok(m) => m,
-        Err(_) => return Ok(()),
-    };
+fn enforce_size_limit(path: &Path) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|error| format!("Unable to inspect import file: {error}"))?;
     if !meta.is_file() {
         return Err("Import path is not a regular file.".to_string());
     }
@@ -1696,6 +1340,7 @@ fn import_options(merge_duplicates: Option<bool>) -> ImportOptions {
 fn create_backup_then_import<F>(
     core: &mut CrmCore,
     backup_dir: &Path,
+    grants: &FileGrants,
     import: F,
 ) -> Result<ImportWithBackupResult, String>
 where
@@ -1704,8 +1349,15 @@ where
     let backup = core
         .create_local_backup(backup_dir)
         .map_err(|e| e.to_string())?;
+    let backup_grant_id = grants
+        .issue(backup_dir, FileOperation::BackupRestore)?
+        .grant_id;
     let import = import(core)?;
-    Ok(ImportWithBackupResult { import, backup })
+    Ok(ImportWithBackupResult {
+        import,
+        backup,
+        backup_grant_id,
+    })
 }
 
 fn next_pre_import_backup_dir(app_data_dir: &Path) -> Result<PathBuf, String> {
@@ -1745,11 +1397,12 @@ mod tests {
         let path = dir.join("snapshot.csv");
         let contents = "section,name,field,value\nmeta,snapshot,note,ok\n";
 
-        let written = tauri::async_runtime::block_on(write_export_text(
-            path.to_string_lossy().to_string(),
-            contents.to_string(),
-        ))
-        .expect("write export text");
+        let grants = FileGrants::default();
+        let selection = grants.issue(&path, FileOperation::ExportText).unwrap();
+        let path = grants
+            .resolve(&selection.grant_id, FileOperation::ExportText, true)
+            .unwrap();
+        let written = write_selected_text_export(&path, contents).expect("write export text");
 
         assert_eq!(written, 1);
         assert_eq!(fs::read_to_string(&path).expect("read export"), contents);
@@ -1785,7 +1438,8 @@ mod tests {
 
         let mut core = CrmCore::open(&app_data_dir).expect("core opens");
         let backup_dir = app_data_dir.join("pre-import-backups").join("before");
-        let result = create_backup_then_import(&mut core, &backup_dir, |core| {
+        let grants = FileGrants::default();
+        let result = create_backup_then_import(&mut core, &backup_dir, &grants, |core| {
             core.import_contacts_csv(csv_path.to_str().expect("utf8 path"))
                 .map_err(|e| e.to_string())
         })
@@ -1794,6 +1448,13 @@ mod tests {
         assert_eq!(result.import.created, 1);
         assert!(backup_dir.join("900crm.db").is_file());
         assert_eq!(result.backup.backup_dir, backup_dir.to_string_lossy());
+        let restore_source = grants
+            .resolve(&result.backup_grant_id, FileOperation::BackupRestore, false)
+            .expect("the pre-import snapshot has a restore grant");
+        assert_eq!(
+            fs::canonicalize(restore_source).unwrap(),
+            fs::canonicalize(&backup_dir).unwrap()
+        );
 
         let backup_core = CrmCore::open(&backup_dir).expect("backup core opens");
         let backup_contacts = backup_core
@@ -1835,16 +1496,17 @@ mod tests {
         );
 
         let backup_dir = app_data_dir.join("pre-import-backups").join("before-merge");
-        let result = create_backup_then_import(&mut core, &backup_dir, |core| {
-            core.import_contacts_csv_with_options(
-                csv_path.to_str().expect("utf8 path"),
-                ImportOptions {
-                    merge_duplicates: true,
-                },
-            )
-            .map_err(|e| e.to_string())
-        })
-        .expect("backup and auto-merge import should succeed");
+        let result =
+            create_backup_then_import(&mut core, &backup_dir, &FileGrants::default(), |core| {
+                core.import_contacts_csv_with_options(
+                    csv_path.to_str().expect("utf8 path"),
+                    ImportOptions {
+                        merge_duplicates: true,
+                    },
+                )
+                .map_err(|e| e.to_string())
+            })
+            .expect("backup and auto-merge import should succeed");
 
         assert_eq!(result.import.created, 0);
         assert_eq!(result.import.merged, 1);
@@ -1893,16 +1555,17 @@ mod tests {
         let backup_dir = app_data_dir
             .join("pre-import-backups")
             .join("before-deal-merge");
-        let result = create_backup_then_import(&mut core, &backup_dir, |core| {
-            core.import_deals_csv_with_options(
-                csv_path.to_str().expect("utf8 path"),
-                ImportOptions {
-                    merge_duplicates: true,
-                },
-            )
-            .map_err(|e| e.to_string())
-        })
-        .expect("backup and deal auto-merge import should succeed");
+        let result =
+            create_backup_then_import(&mut core, &backup_dir, &FileGrants::default(), |core| {
+                core.import_deals_csv_with_options(
+                    csv_path.to_str().expect("utf8 path"),
+                    ImportOptions {
+                        merge_duplicates: true,
+                    },
+                )
+                .map_err(|e| e.to_string())
+            })
+            .expect("backup and deal auto-merge import should succeed");
 
         assert_eq!(result.import.created, 0);
         assert_eq!(result.import.merged, 1);
@@ -1938,11 +1601,12 @@ mod tests {
         let backup_dir = app_data_dir
             .join("pre-import-backups")
             .join("before-activity");
-        let result = create_backup_then_import(&mut core, &backup_dir, |core| {
-            core.import_activities_csv(csv_path.to_str().expect("utf8 path"))
-                .map_err(|e| e.to_string())
-        })
-        .expect("backup and activity import should succeed");
+        let result =
+            create_backup_then_import(&mut core, &backup_dir, &FileGrants::default(), |core| {
+                core.import_activities_csv(csv_path.to_str().expect("utf8 path"))
+                    .map_err(|e| e.to_string())
+            })
+            .expect("backup and activity import should succeed");
 
         assert_eq!(result.import.created, 1);
         assert!(backup_dir.join("900crm.db").is_file());
@@ -1970,11 +1634,12 @@ mod tests {
 
         let mut core = CrmCore::open(&app_data_dir).expect("core opens");
         let backup_dir = app_data_dir.join("pre-import-backups").join("before-tag");
-        let result = create_backup_then_import(&mut core, &backup_dir, |core| {
-            core.import_tag_definitions_csv(csv_path.to_str().expect("utf8 path"))
-                .map_err(|e| e.to_string())
-        })
-        .expect("backup and tag definition import should succeed");
+        let result =
+            create_backup_then_import(&mut core, &backup_dir, &FileGrants::default(), |core| {
+                core.import_tag_definitions_csv(csv_path.to_str().expect("utf8 path"))
+                    .map_err(|e| e.to_string())
+            })
+            .expect("backup and tag definition import should succeed");
 
         assert_eq!(result.import.created, 1);
         assert!(backup_dir.join("900crm.db").is_file());
@@ -2004,11 +1669,12 @@ mod tests {
         let backup_dir = app_data_dir
             .join("pre-import-backups")
             .join("before-custom-field-definition");
-        let result = create_backup_then_import(&mut core, &backup_dir, |core| {
-            core.import_custom_field_definitions_csv(csv_path.to_str().expect("utf8 path"))
-                .map_err(|e| e.to_string())
-        })
-        .expect("backup and custom field definition import should succeed");
+        let result =
+            create_backup_then_import(&mut core, &backup_dir, &FileGrants::default(), |core| {
+                core.import_custom_field_definitions_csv(csv_path.to_str().expect("utf8 path"))
+                    .map_err(|e| e.to_string())
+            })
+            .expect("backup and custom field definition import should succeed");
 
         assert_eq!(result.import.created, 1);
         assert!(backup_dir.join("900crm.db").is_file());
@@ -2037,7 +1703,7 @@ mod tests {
 
         let mut core = CrmCore::open(&app_data_dir).expect("core opens");
         let result = panic::catch_unwind(panic::AssertUnwindSafe(|| {
-            create_backup_then_import(&mut core, &backup_dir, |_core| {
+            create_backup_then_import(&mut core, &backup_dir, &FileGrants::default(), |_core| {
                 panic!("import must not run when backup fails")
             })
         }))

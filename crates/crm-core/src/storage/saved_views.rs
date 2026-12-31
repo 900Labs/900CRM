@@ -72,7 +72,7 @@ pub fn list_saved_views(conn: &Connection, entity_type: &str) -> CrmResult<Vec<S
     )?;
 
     let rows = stmt.query_map(params![entity_type], row_to_saved_view)?;
-    Ok(rows.filter_map(|row| row.ok()).collect())
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
 pub fn find_active_saved_view_by_name(

@@ -12,7 +12,10 @@
    */
 
   import '../app.css';
-  import { onMount } from 'svelte';
+  import '$lib/components/recordBadges.css';
+  import appIconUrl from '../../src-tauri/icons/app-icon.svg?url&no-inline';
+  import { onMount, tick } from 'svelte';
+  import { listen } from '@tauri-apps/api/event';
   import { t, isLocaleReady, isRtl } from '$lib/i18n';
   import { uiStore } from '$lib/stores/ui';
   import { settingsStore } from '$lib/stores/settings';
@@ -20,17 +23,25 @@
   import SearchBar from '$lib/components/SearchBar.svelte';
   import type { SearchResult } from '$lib/stores/ui';
   import GlobalModalHost from '$lib/components/GlobalModalHost.svelte';
+  import UpdateInstallDialog from '$lib/components/UpdateInstallDialog.svelte';
   import { startActivityReminderService } from '$lib/services/activityReminders';
-  import { currentHashPath, navigateHash, routeHash } from '$lib/utils/hashRouter';
+  import { currentHashPath, navigateHash } from '$lib/utils/hashRouter';
   import { reviewCountsStore } from '$lib/stores/reviewCounts';
   import CommandPalette from '$lib/components/CommandPalette.svelte';
   import ShortcutSheet from '$lib/components/ShortcutSheet.svelte';
+  import BrandMark from '$lib/components/BrandMark.svelte';
+  import WorkspaceGate from '$lib/components/WorkspaceGate.svelte';
   import {
-    focusGlobalSearch,
-    isModKey,
-    isTypingTarget,
-    workspaceHrefForDigit,
-  } from '$lib/utils/keyboard';
+    getProtectionStatus,
+    lockWorkspace,
+    protectionErrorMessage,
+    unlockWorkspace,
+    type ProtectionStatus,
+    type UnlockCredentials,
+  } from '$lib/api/protection';
+  import { setWorkspaceProtection } from '$lib/stores/workspaceProtection';
+  import { focusGlobalSearch, workspaceShortcut } from '$lib/utils/keyboard';
+  import { searchResultHref } from '$lib/utils/searchResults';
 
   // ── Child route ──────────────────────────────────────────────────────────────
 
@@ -41,6 +52,100 @@
   let currentRoute = $state('/');
   let commandPaletteOpen = $state(false);
   let shortcutSheetOpen = $state(false);
+  let protection = $state.raw<ProtectionStatus | null>(null);
+  let gatePending = $state(false);
+  let gateFailure = $state<string | null>(null);
+  let workspaceWasOpen = false;
+  let reloadingLockedWorkspace = false;
+  let removeLockListener: (() => void) | undefined;
+  const workspaceOpen = $derived(protection?.locked === false && !gatePending);
+
+  setWorkspaceProtection({
+    get status() { return protection; },
+    updateStatus: applyProtectionStatus,
+  });
+
+  function applyProtectionStatus(next: ProtectionStatus) {
+    if (reloadingLockedWorkspace) return;
+    if (next.locked && workspaceWasOpen) {
+      forgetWorkspace();
+      return;
+    }
+    protection = next;
+    if (!next.locked) workspaceWasOpen = true;
+  }
+
+  async function checkProtection() {
+    if (gatePending) return;
+    gatePending = true;
+    gateFailure = null;
+    protection = null;
+    try {
+      applyProtectionStatus(await getProtectionStatus());
+    } catch {
+      gateFailure = 'protection.statusFailed';
+    } finally {
+      gatePending = false;
+    }
+  }
+
+  async function openProtectedWorkspace(credentials: UnlockCredentials) {
+    if (gatePending || protection?.locked !== true) return;
+    gatePending = true;
+    gateFailure = null;
+    try {
+      const unlocked = await unlockWorkspace(credentials);
+      if (reloadingLockedWorkspace) return;
+      if (unlocked.locked) {
+        gateFailure = 'protection.unlockFailed';
+      } else {
+        applyProtectionStatus(unlocked);
+      }
+    } catch (error) {
+      gateFailure = protectionErrorMessage(error) ?? 'protection.unlockFailed';
+    } finally {
+      gatePending = false;
+    }
+  }
+
+  function forgetWorkspace() {
+    if (reloadingLockedWorkspace) return;
+    reloadingLockedWorkspace = true;
+    protection = null;
+    disposeLockListener();
+    void tick().then(() => {
+      // Discard the webview's CRM stores and in-flight responses.
+      try {
+        window.history.replaceState(window.history.state, '', '#/');
+      } finally {
+        window.location.reload();
+      }
+    });
+  }
+
+  function disposeLockListener() {
+    const cleanup = removeLockListener;
+    removeLockListener = undefined;
+    if (cleanup) void Promise.resolve(cleanup()).catch(() => {});
+  }
+
+  async function handleLockNow() {
+    if (!workspaceOpen || gatePending) return;
+    commandPaletteOpen = false;
+    shortcutSheetOpen = false;
+    gatePending = true;
+    gateFailure = null;
+    try {
+      const locked = await lockWorkspace();
+      if (!locked.locked) throw new Error('Workspace did not lock');
+      forgetWorkspace();
+    } catch {
+      if (reloadingLockedWorkspace) return;
+      protection = null;
+      gatePending = false;
+      gateFailure = 'protection.lockFailed';
+    }
+  }
 
   // ── Navigation ─────────────────────────────────────────────────────────────
 
@@ -148,14 +253,20 @@
 
   // ── Helpers ─────────────────────────────────────────────────────────────────
 
+  function focusMain() {
+    document.getElementById('main-content')?.focus();
+  }
+
   function navigate(href: string) {
     currentRoute = href;
     navigateHash(href);
+    // Let the route render and any closing dialog finish restoring focus first.
+    void tick().then(focusMain);
   }
 
-  function isActive(href: string): boolean {
-    if (href === '/') return currentRoute === '/';
-    return currentRoute.startsWith(href);
+  function isActive(href: string, route: string): boolean {
+    if (route.startsWith('/deals/')) return href === '/pipeline';
+    return href === route || (href !== '/' && route.startsWith(`${href}/`));
   }
 
   function itemTitle(section: NavSection, item: NavItem): string | undefined {
@@ -166,61 +277,64 @@
     return uiStore.sidebarCollapsed ? `${section.label()}: ${label}` : undefined;
   }
 
-  function handleWorkspaceKeydown(event: KeyboardEvent) {
-    if (isModKey(event) && event.key.toLowerCase() === 'k') {
+  async function handleWorkspaceKeydown(event: KeyboardEvent) {
+    // Escape can arrive before an overlay has taken focus.
+    if (event.key === 'Escape' && !event.isComposing && (commandPaletteOpen || shortcutSheetOpen)) {
       event.preventDefault();
-      commandPaletteOpen = true;
+      commandPaletteOpen = false;
       shortcutSheetOpen = false;
       return;
     }
 
-    if (isTypingTarget(event.target)) {
+    const shortcut = workspaceShortcut(event);
+    if (!shortcut) return;
+    if (commandPaletteOpen || shortcutSheetOpen) {
+      if (shortcut.action !== 'palette') return;
+      event.preventDefault();
+      if (commandPaletteOpen) return;
+      // Restore focus to the sheet's trigger before the palette captures it.
+      shortcutSheetOpen = false;
+      await tick();
+    } else if (document.querySelector('[aria-modal="true"]')) {
+      // An editor or deal drawer owns keyboard input until dismissed.
       return;
     }
 
-    if (event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey) {
-      event.preventDefault();
-      focusGlobalSearch();
-      return;
-    }
-
-    if (event.key === '?' && !event.ctrlKey && !event.metaKey && !event.altKey) {
-      event.preventDefault();
-      shortcutSheetOpen = true;
-      return;
-    }
-
-    const href = workspaceHrefForDigit(event.key);
-    if (href) {
-      event.preventDefault();
-      navigate(href);
+    event.preventDefault();
+    switch (shortcut.action) {
+      case 'palette': commandPaletteOpen = true; break;
+      case 'shortcuts': shortcutSheetOpen = true; break;
+      case 'search': focusGlobalSearch(); break;
+      case 'navigate': navigate(shortcut.href); break;
     }
   }
 
   function handleSearchResult(result: SearchResult) {
-    if (result.type === 'contact') {
-      navigate(`/contacts/${result.id}`);
-      return;
-    }
-
-    if (result.type === 'organization') {
-      navigate(`/organizations/${result.id}`);
-      return;
-    }
-
-    if (result.type === 'deal') {
-      navigate(`/deals/${result.id}`);
-      return;
-    }
-
-    if (result.type === 'activity') {
-      navigate('/activities');
-    }
+    const href = searchResultHref(result);
+    if (href) navigate(href);
   }
 
   // ── Lifecycle ────────────────────────────────────────────────────────────────
 
   onMount(() => {
+    let active = true;
+    void listen('workspace-locked', forgetWorkspace).then((unlisten) => {
+      if (active && !reloadingLockedWorkspace) removeLockListener = unlisten;
+      else void Promise.resolve(unlisten()).catch(() => {});
+    }).catch(() => {
+      // Explicit Lock now still discards the document if events are unavailable.
+    }).finally(() => {
+      if (active && !reloadingLockedWorkspace) void checkProtection();
+    });
+    return () => {
+      active = false;
+      disposeLockListener();
+    };
+  });
+
+  $effect(() => {
+    if (!workspaceOpen) return;
+
     // Detect current route from hash
     currentRoute = currentHashPath();
 
@@ -251,12 +365,19 @@
   });
 </script>
 
+<svelte:head>
+  <link rel="icon" type="image/svg+xml" href={appIconUrl} />
+</svelte:head>
+
+{#if workspaceOpen}
+<!-- Explicit tab stops keep the skip and sidebar links reachable in WebKit. -->
 <a
   class="skip-link"
+  tabindex="0"
   href="#main-content"
   onclick={(event) => {
     event.preventDefault();
-    document.getElementById('main-content')?.focus();
+    focusMain();
   }}
 >
   {t('nav.skipToContent')}
@@ -267,22 +388,18 @@
   <aside
     class="app-sidebar"
     class:collapsed={uiStore.sidebarCollapsed}
-    aria-label={t('nav.dashboard')}
+    aria-label={t('nav.mainNavigation')}
   >
     <!-- Logo -->
     <div class="sidebar-logo">
-      <!-- SVG Logo mark -->
-      <svg width="28" height="28" viewBox="0 0 28 28" fill="none" aria-hidden="true">
-        <rect width="28" height="28" rx="6" fill="var(--color-primary)"/>
-        <text x="14" y="19" text-anchor="middle" font-size="13" font-weight="700" fill="white" font-family="system-ui, sans-serif">9C</text>
-      </svg>
+      <BrandMark size={28} />
       {#if !uiStore.sidebarCollapsed}
-        <span class="sidebar-logo-text">900CRM</span>
+        <span class="sidebar-logo-text" dir="ltr">900CRM</span>
       {/if}
     </div>
 
     <!-- Navigation -->
-    <nav class="sidebar-nav" aria-label="Main navigation">
+    <nav class="sidebar-nav" aria-label={t('nav.mainNavigation')}>
       {#each navSections as section (section.id)}
         <div class="sidebar-nav-section">
           {#if !uiStore.sidebarCollapsed}
@@ -290,16 +407,18 @@
           {/if}
 
           {#each section.items as item (item.id)}
+            {@const active = isActive(item.href, currentRoute)}
             <a
               class="nav-link"
-              class:active={isActive(item.href)}
-              href={routeHash(item.href)}
+              tabindex="0"
+              class:active={active}
+              href={`#${item.href}`}
               onclick={(e) => { e.preventDefault(); navigate(item.href); }}
               title={itemTitle(section, item)}
-              aria-current={isActive(item.href) ? 'page' : undefined}
+              aria-current={active ? 'page' : undefined}
               aria-label={item.badge?.()
                 ? t('nav.pendingActionsCount', { count: reviewCountsStore.formatCount() })
-                : undefined}
+                : item.label()}
             >
               <span class="nav-icon-wrap">
                 <svg
@@ -352,7 +471,7 @@
           stroke-linecap="round"
           class="nav-icon sidebar-collapse-icon"
           aria-hidden="true"
-          style="transform: rotate({uiStore.sidebarCollapsed === isRtl() ? 180 : 0}deg); transition: transform var(--duration-normal) var(--ease-out);"
+          style="transform: rotate({uiStore.sidebarCollapsed !== isRtl() ? 180 : 0}deg); transition: transform var(--duration-normal) var(--ease-out);"
         >
           <path d="M11 19l-7-7 7-7m8 14l-7-7 7-7"/>
         </svg>
@@ -364,20 +483,28 @@
   </aside>
 
   <!-- Main content -->
-  <main class="app-main" id="main-content" tabindex="-1" aria-label="Main content">
+  <main class="app-main" id="main-content" tabindex="-1" aria-label={t('nav.mainContent')}>
     <!-- Top bar with search -->
-    {#if !uiStore.sidebarCollapsed || true}
-      <div class="top-bar">
-        <SearchBar placeholder={t('common.search')} onselectresult={handleSearchResult} />
-      </div>
-    {/if}
+    <div class="top-bar">
+      <SearchBar placeholder={t('common.search')} onselectresult={handleSearchResult} />
+      {#if protection?.workspace_encrypted || protection?.app_lock_enabled}
+        <button type="button" class="btn btn-secondary btn-sm lock-now" onclick={handleLockNow}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="5" y="10" width="14" height="11" rx="2" />
+            <path d="M8 10V7a4 4 0 1 1 8 0v3" />
+          </svg>
+          {t('protection.lockNow')}
+        </button>
+      {/if}
+    </div>
 
     <!-- Route content -->
     {#if isLocaleReady()}
       {@render children()}
     {:else}
       <div class="locale-loading">
-        <svg class="animate-spin" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--color-primary)" stroke-width="2" aria-hidden="true">
+        <svg class="animate-spin" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="var(--icon-accent)" stroke-width="2" aria-hidden="true">
           <path d="M21 12a9 9 0 11-6.219-8.56"/>
         </svg>
       </div>
@@ -385,11 +512,15 @@
   </main>
 </div>
 
-<!-- Toast overlay (outside app-shell so it always floats above everything) -->
+<!-- Repeated workspace shortcuts can leave focus on the same main landmark. -->
+<span class="workspace-announcement" aria-live="polite" aria-atomic="true">
+  {workspaceItems.find((item) => item.href === currentRoute)?.label() ?? ''}
+</span>
+
 <CommandPalette
   open={commandPaletteOpen}
   onclose={() => { commandPaletteOpen = false; }}
-  onnavigate={(href) => navigate(href)}
+  onnavigate={(href) => { commandPaletteOpen = false; navigate(href); }}
 />
 <ShortcutSheet
   open={shortcutSheetOpen}
@@ -397,6 +528,13 @@
 />
 <GlobalModalHost />
 <Toast />
+{#if import.meta.env.VITE_900CRM_SIGNED_UPDATES === '1'}
+  <UpdateInstallDialog />
+{/if}
+{:else}
+  <WorkspaceGate status={protection} pending={gatePending} failure={gateFailure}
+    onretry={checkProtection} onunlock={openProtectedWorkspace} />
+{/if}
 
 <style>
   .skip-link {
@@ -417,6 +555,19 @@
     transform: none;
   }
 
+  .workspace-announcement {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .app-main:focus-visible {
+    outline-offset: -2px;
+  }
+
   .top-bar {
     display: flex;
     align-items: center;
@@ -426,6 +577,11 @@
     height: 48px;
     background-color: var(--surface-app);
     gap: var(--space-4);
+  }
+
+  .lock-now {
+    margin-inline-start: auto;
+    flex-shrink: 0;
   }
 
   .locale-loading {

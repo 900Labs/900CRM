@@ -1,0 +1,13 @@
+[package]
+name = "crm-updater-verify"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Build without the desktop workspace or its native dependencies.
+[workspace]
+
+[dependencies]
+# Match the signature decoder used by the desktop's locked tauri-plugin-updater.
+base64 = "=0.22.1"
+minisign-verify = "=0.2.5"

@@ -41,7 +41,6 @@ type DotPaths<T, Prefix extends string = ''> = T extends object
 /** Union of all valid translation keys, derived from English base file. */
 export type TranslationKeys = DotPaths<typeof enJson>;
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 type TranslationDict = Record<string, any>;
 
 /** Parameters for {placeholder} interpolation. */
@@ -70,16 +69,15 @@ export const availableLocales: LocaleInfo[] = [
 // ─────────────────────────────────────────────────────────────────────────────
 
 /** Cache of loaded translation dictionaries. */
-const translationCache: Map<string, TranslationDict> = new Map();
+const translationCache: Partial<Record<string, TranslationDict>> = Object.create(null);
 
 /**
  * Dynamically imports the JSON file for a locale.
  * Uses static-analysis-friendly switch so Vite can pre-compute chunks.
  */
 async function loadLocale(code: string): Promise<TranslationDict | null> {
-  if (translationCache.has(code)) {
-    return translationCache.get(code)!;
-  }
+  const cached = translationCache[code];
+  if (cached) return cached;
 
   try {
     let module: { default: TranslationDict };
@@ -100,7 +98,7 @@ async function loadLocale(code: string): Promise<TranslationDict | null> {
         return null;
     }
 
-    translationCache.set(code, module.default);
+    translationCache[code] = module.default;
     return module.default;
   } catch (err) {
     warnMissing(`Failed to load locale "${code}": ${err}`);
@@ -142,7 +140,6 @@ function warnMissing(message: string): void {
  */
 function resolveKey(dict: TranslationDict, key: string): string | undefined {
   const parts = key.split('.');
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let node: any = dict;
 
   for (const part of parts) {
@@ -253,8 +250,8 @@ async function _loadLocale(code: string): Promise<void> {
     warnMissing(`Locale "${code}" is not supported. Falling back to English.`);
   }
 
-  store.ready = false;
-
+  // Keep the current dictionary mounted until its replacement is available.
+  // Clearing readiness here destroys active forms and import/restore results.
   const [dict, fallbackDict] = await Promise.all([
     loadLocale(resolvedCode),
     resolvedCode !== 'en' ? loadLocale('en') : Promise.resolve(null),

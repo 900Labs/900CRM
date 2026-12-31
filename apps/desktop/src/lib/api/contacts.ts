@@ -19,8 +19,9 @@ export interface Contact {
   lifecycle: ContactLifecycle;
   tags: string[];
   notes: string | null;
-  website: string | null;
   address: string | null;
+  city: string | null;
+  country: string | null;
   createdAt: string;
   updatedAt: string;
   deletedAt: string | null;
@@ -29,11 +30,13 @@ export interface Contact {
 
 export type CreateContactPayload = Omit<
   Contact,
-  'id' | 'createdAt' | 'updatedAt' | 'deletedAt' | 'organizationId' | 'lifecycle'
+  'id' | 'createdAt' | 'updatedAt' | 'deletedAt' | 'organizationId' | 'lifecycle' | 'city' | 'country'
 > & {
   organizationId?: string | null;
   lifecycle?: ContactLifecycle;
   owner?: string | null;
+  city?: string | null;
+  country?: string | null;
 };
 export type UpdateContactPayload = Partial<CreateContactPayload>;
 
@@ -45,7 +48,7 @@ export interface ListContactsParams {
   tags?: string[];
   customFieldDefId?: string;
   customFieldQuery?: string;
-  sortBy?: 'name' | 'createdAt' | 'updatedAt';
+  sortBy?: 'name' | 'organization' | 'type' | 'lifecycle' | 'createdAt' | 'updatedAt';
   sortDir?: 'asc' | 'desc';
   page?: number;
   pageSize?: number;
@@ -117,10 +120,6 @@ function toNullable(value: string | null | undefined): string | null {
 }
 
 function mapContact(contact: BackendContact): Contact {
-  const addressParts = [contact.address, contact.city, contact.country]
-    .map((part) => part?.trim())
-    .filter((part): part is string => Boolean(part));
-
   return {
     id: contact.id,
     firstName: contact.first_name,
@@ -133,8 +132,9 @@ function mapContact(contact: BackendContact): Contact {
     lifecycle: contact.lifecycle === 'lead' ? 'lead' : 'customer',
     tags: [],
     notes: toNullable(contact.notes),
-    website: null,
-    address: addressParts.length > 0 ? addressParts.join(', ') : null,
+    address: toNullable(contact.address),
+    city: toNullable(contact.city),
+    country: toNullable(contact.country),
     createdAt: contact.created_at,
     updatedAt: contact.updated_at,
     deletedAt: contact.deleted_at,
@@ -158,6 +158,12 @@ function mapContactDuplicateCandidate(
 
 function toBackendSortKey(sortBy: ListContactsParams['sortBy']): string {
   switch (sortBy) {
+    case 'organization':
+      return 'org_name';
+    case 'type':
+      return 'contact_type';
+    case 'lifecycle':
+      return 'lifecycle';
     case 'createdAt':
       return 'created_at';
     case 'updatedAt':
@@ -184,8 +190,8 @@ export async function createContact(data: CreateContactPayload): Promise<Contact
     email: data.email ?? '',
     phone: data.phone ?? '',
     address: data.address ?? '',
-    city: '',
-    country: '',
+    city: data.city ?? '',
+    country: data.country ?? '',
     org_id: data.organizationId ?? null,
     notes: data.notes ?? '',
     lifecycle: data.type === 'person' ? (data.lifecycle ?? 'customer') : 'customer',
@@ -224,21 +230,44 @@ export async function listContacts(params: ListContactsParams = {}): Promise<Con
   };
 }
 
+export const MAX_LIST_CONTACTS_PAGE_SIZE = 200;
+
+export async function listAllContacts(params: Omit<ListContactsParams, 'page'> = {}): Promise<Contact[]> {
+  const contacts = new Map<string, Contact>();
+  const pageSize = Math.max(1, Math.min(MAX_LIST_CONTACTS_PAGE_SIZE, params.pageSize ?? MAX_LIST_CONTACTS_PAGE_SIZE));
+  for (let page = 1; ; page += 1) {
+    const result = await listContacts({ ...params, page, pageSize });
+    for (const contact of result.contacts) {
+      if (contacts.has(contact.id)) {
+        throw new Error('Contacts returned overlapping pages; reload to get the complete list');
+      }
+      contacts.set(contact.id, contact);
+    }
+    if (contacts.size >= result.total) {
+      return [...contacts.values()];
+    }
+    if (result.contacts.length === 0) {
+      throw new Error('The remaining contacts could not be loaded');
+    }
+  }
+}
+
 export async function updateContact(id: string, data: UpdateContactPayload): Promise<Contact> {
   const contact = await invoke<BackendContact>('update_contact', {
     id,
     contact_type: data.type ? (data.type === 'org' ? 'organization' : 'person') : undefined,
     first_name: data.firstName,
     last_name: data.lastName,
-    org_name: data.organization,
-    email: data.email ?? undefined,
-    phone: data.phone ?? undefined,
-    address: data.address ?? undefined,
-    city: undefined,
-    country: undefined,
-    notes: data.notes ?? undefined,
+    // Contact text columns use an empty string for a cleared value.
+    org_name: data.organization === null ? '' : data.organization,
+    email: data.email === null ? '' : data.email,
+    phone: data.phone === null ? '' : data.phone,
+    address: data.address === null ? '' : data.address,
+    city: data.city === null ? '' : data.city,
+    country: data.country === null ? '' : data.country,
+    notes: data.notes === null ? '' : data.notes,
     owner: data.owner ?? undefined,
-    reset_owner: Object.prototype.hasOwnProperty.call(data, 'owner') && !data.owner?.trim(),
+    reset_owner: data.owner !== undefined && !data.owner?.trim(),
   });
 
   return mapContact(contact);
@@ -263,6 +292,13 @@ export async function listContactDuplicateCandidates(): Promise<ContactDuplicate
     'list_contact_duplicate_candidates',
   );
   return candidates.map(mapContactDuplicateCandidate);
+}
+
+export async function listContactDuplicatePage(offset: number, limit: number) {
+  const page = await invoke<{ candidates: BackendContactDuplicateCandidate[]; total: number }>(
+    'list_contact_duplicate_page', { offset, limit },
+  );
+  return { candidates: page.candidates.map(mapContactDuplicateCandidate), total: page.total };
 }
 
 export async function mergeContacts(sourceId: string, targetId: string): Promise<Contact> {

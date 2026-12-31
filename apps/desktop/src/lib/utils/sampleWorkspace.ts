@@ -92,7 +92,6 @@ export async function seedSampleWorkspace(
     lifecycle: 'lead',
     tags: [],
     notes: 'Sample contact created by the dashboard starter.',
-    website: null,
     address: '120 Market Street',
   });
 

@@ -19,5 +19,7 @@ apt-get install -y --no-install-recommends \
   libwebkit2gtk-4.1-dev \
   libxdo-dev \
   patchelf \
+  perl \
   pkg-config \
-  wget
+  wget \
+  xdg-utils

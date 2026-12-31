@@ -4,7 +4,7 @@
    */
 
   import { t } from '$lib/i18n';
-  import { onMount } from 'svelte';
+  import { keyboardOverlayFocus } from '$lib/utils/keyboardOverlayFocus';
   import type { Snippet } from 'svelte';
 
   type ModalSize = 'sm' | 'md' | 'lg' | 'xl';
@@ -35,9 +35,6 @@
     children?: Snippet;
   } = $props();
 
-  let modalEl = $state<HTMLDivElement | undefined>(undefined);
-  let previousFocus: Element | null = null;
-
   const computedWidth = $derived(
     width ?? ({ sm: '420px', md: '560px', lg: '760px', xl: '920px' }[size])
   );
@@ -54,60 +51,11 @@
   }
 
   function handleBackdropKeyDown(e: KeyboardEvent) {
-    if (e.key === 'Escape' && closeOnEscape) {
+    if (e.key === 'Escape' && closeOnEscape && !e.defaultPrevented && !e.isComposing) {
+      e.preventDefault();
       close();
     }
   }
-
-  function handleGlobalKeyDown(e: KeyboardEvent) {
-    if (e.key === 'Escape' && closeOnEscape && open) {
-      close();
-      return;
-    }
-
-    if (e.key === 'Tab' && modalEl && open) {
-      const focusable = modalEl.querySelectorAll<HTMLElement>(
-        'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
-      );
-
-      if (focusable.length === 0) {
-        return;
-      }
-
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-
-      if (e.shiftKey && document.activeElement === first) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault();
-        first.focus();
-      }
-    }
-  }
-
-  $effect(() => {
-    if (open) {
-      previousFocus = document.activeElement;
-      requestAnimationFrame(() => {
-        const first = modalEl?.querySelector<HTMLElement>(
-          'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex="0"]'
-        );
-        (first ?? modalEl)?.focus();
-      });
-    } else if (previousFocus instanceof HTMLElement) {
-      previousFocus.focus();
-      previousFocus = null;
-    }
-  });
-
-  onMount(() => {
-    document.addEventListener('keydown', handleGlobalKeyDown);
-    return () => {
-      document.removeEventListener('keydown', handleGlobalKeyDown);
-    };
-  });
 </script>
 
 {#if open}
@@ -117,13 +65,13 @@
     aria-modal="true"
     aria-label={title || t('common.loading')}
     tabindex="-1"
+    use:keyboardOverlayFocus
     onclick={handleBackdropClick}
     onkeydown={handleBackdropKeyDown}
   >
     <div
       class="modal"
       style="width: {computedWidth}; max-width: calc(100vw - 2rem);"
-      bind:this={modalEl}
       tabindex="-1"
     >
       <div class="modal-header">

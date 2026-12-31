@@ -5,13 +5,14 @@
  */
 
 import {
-  listDeals,
+  listAllDeals,
   listDealsByStage,
   createDeal,
   updateDeal,
   moveDealStage,
   deleteDeal,
   getPipelineSummary,
+  DEAL_STAGES,
 } from '$lib/api/deals';
 import { t } from '$lib/i18n';
 import type {
@@ -35,8 +36,8 @@ class DealStore {
   /** Flat list of all deals (for list views). */
   deals = $state<Deal[]>([]);
 
-  /** Deals grouped by stage (for Kanban). */
-  dealsByStage = $state<DealsByStage>({
+  /** Deals grouped by stage (for Kanban). Replace the board when it changes. */
+  dealsByStage = $state.raw<DealsByStage>({
     lead: [],
     qualified: [],
     proposal: [],
@@ -65,7 +66,7 @@ class DealStore {
   async loadDeals(params: ListDealsParams = {}): Promise<void> {
     this.isLoading = true;
     try {
-      this.deals = await listDeals(params);
+      this.deals = await listAllDeals(params);
     } catch (err) {
       uiStore.toastError(t('errors.loadNamed', { name: t('entities.deal') }));
       throw err;
@@ -92,10 +93,11 @@ class DealStore {
   /**
    * Load pipeline summary statistics.
    */
-  async loadPipelineSummary(): Promise<void> {
+  async loadPipelineSummary({ requireFresh = false } = {}): Promise<void> {
     try {
       this.summary = await getPipelineSummary();
     } catch (err) {
+      if (requireFresh) throw err;
       console.error('[deals] Failed to load summary:', err);
     }
   }
@@ -164,37 +166,37 @@ class DealStore {
    * @param id       Deal UUID
    * @param toStage  Destination stage
    */
-  async moveDealStage(id: string, toStage: DealStage): Promise<void> {
-    // Find the deal and its current stage
-    const deal = this.deals.find((d) => d.id === id) ??
-      Object.values(this.dealsByStage).flat().find((d) => d.id === id);
-
-    if (!deal) return;
-
-    const fromStage = deal.stage;
-    if (fromStage === toStage) return;
-
-    // Optimistic update
-    const updatedDeal = { ...deal, stage: toStage };
-    this.dealsByStage = {
-      ...this.dealsByStage,
-      [fromStage]: this.dealsByStage[fromStage].filter((d) => d.id !== id),
-      [toStage]: [...this.dealsByStage[toStage], updatedDeal],
-    };
+  async moveDealStage(id: string, toStage: DealStage): Promise<Deal> {
+    const boardDeal = Object.values(this.dealsByStage).flat().find((deal) => deal.id === id);
+    if (boardDeal && boardDeal.stage !== toStage) {
+      this.replaceBoardDeal({ ...boardDeal, stage: toStage });
+    }
 
     try {
-      await moveDealStage(id, toStage);
-      this.deals = this.deals.map((d) => (d.id === id ? updatedDeal : d));
+      const updatedDeal = await moveDealStage(id, toStage);
+      this.replaceBoardDeal(updatedDeal);
+      this.deals = this.deals.map((deal) => deal.id === id ? updatedDeal : deal);
+      if (this.selectedDeal?.id === id) this.selectedDeal = updatedDeal;
+      return updatedDeal;
     } catch (err) {
-      // Rollback
-      this.dealsByStage = {
-        ...this.dealsByStage,
-        [fromStage]: [...this.dealsByStage[fromStage], deal],
-        [toStage]: this.dealsByStage[toStage].filter((d) => d.id !== id),
-      };
+      if (boardDeal && boardDeal.stage !== toStage) this.replaceBoardDeal(boardDeal);
       uiStore.toastError(t('errors.moveNamed', { name: t('entities.deal') }));
       throw err;
     }
+  }
+
+  private replaceBoardDeal(deal: Deal): void {
+    const board = this.dealsByStage;
+    const fromStage = DEAL_STAGES.find((stage) => board[stage].some((row) => row.id === deal.id));
+    if (!fromStage) return;
+
+    this.dealsByStage = fromStage === deal.stage
+      ? { ...board, [fromStage]: board[fromStage].map((row) => row.id === deal.id ? deal : row) }
+      : {
+          ...board,
+          [fromStage]: board[fromStage].filter((row) => row.id !== deal.id),
+          [deal.stage]: [...board[deal.stage], deal],
+        };
   }
 
   /**

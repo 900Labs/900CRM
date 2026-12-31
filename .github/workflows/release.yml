@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Existing v-prefixed tag to publish from. Required only when publish_github_release is true.
+        description: Matching v-prefixed tag. Required for signing.
         required: false
         default: ''
       release_title:
@@ -12,19 +12,27 @@ on:
         required: false
         default: ''
       release_version:
-        description: Version label to write into release metadata.
+        description: App version from the source manifests to package and record in release metadata.
         required: true
-        default: 0.9.0
+        default: 0.10.0
       publish_github_release:
-        description: Attach artifacts to a GitHub Release. Requires running this workflow from the matching tag.
+        description: Create a new draft GitHub Release with the verified signed assets.
         type: boolean
         required: true
         default: false
-      release_draft:
-        description: Create the GitHub Release as a draft when publishing is enabled.
+      signed_release:
+        description: Sign both platforms and prepare latest.json. Requires a matching tag.
         type: boolean
         required: true
-        default: true
+        default: false
+
+env:
+  RELEASE_VERSION: ${{ inputs.release_version }}
+  RELEASE_TITLE: ${{ inputs.release_title }}
+  RELEASE_TAG: ${{ inputs.release_tag }}
+  RELEASE_SHA: ${{ github.sha }}
+  SIGNED_RELEASE: ${{ inputs.signed_release }}
+  REQUEST_DRAFT: ${{ inputs.publish_github_release }}
 
 permissions:
   contents: read
@@ -32,13 +40,18 @@ permissions:
 jobs:
   preflight:
     name: Preflight
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Check signing and draft request against the source tag
+        run: bash scripts/ci/check-release-tag.sh
 
       - name: Install Linux system dependencies
         run: |
@@ -57,7 +70,7 @@ jobs:
             wget
 
       - name: Set up Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 20
           cache: npm
@@ -68,8 +81,16 @@ jobs:
           rustup toolchain install stable --profile minimal --component clippy --component rustfmt
           rustup default stable
 
+      - name: Check release version against app manifests
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
+        run: node scripts/generate-release-manifest.mjs --check-release-version --release-version="$RELEASE_VERSION"
+
       - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Audit locked dependencies
+        uses: ./.github/actions/audit-dependencies
 
       - name: Install Node.js dependencies
         run: npm ci
@@ -80,11 +101,25 @@ jobs:
       - name: Generate sample release manifest
         run: npm run release:manifest:sample
 
+      - name: Test release integrity, signing and updater verification
+        run: |
+          cargo fetch --locked --manifest-path scripts/updater-verify/Cargo.toml
+          node --test scripts/release-artifacts.test.mjs scripts/release-updater.test.mjs \
+            scripts/release-signed.test.mjs scripts/verify-public-release-guardrails.test.mjs
+
+      - name: Check documentation references and the current schema
+        run: |
+          node scripts/check-doc-references.mjs
+          node scripts/ci/schema-version.mjs
+
       - name: Check public release guardrails
         run: npm run check:release-guardrails
 
       - name: Lint frontend tooling
         run: npm run lint
+
+      - name: Verify language keys and placeholders
+        run: node scripts/locale-review.mjs
 
       - name: Check frontend types
         run: npm run check
@@ -101,287 +136,222 @@ jobs:
       - name: Browser smoke test
         run: npm run test:e2e
 
+      - name: Exercise opt-in updates with simulated desktop commands
+        env:
+          VITE_900CRM_SIGNED_UPDATES: '1'
+        run: npm run test:e2e -- updater.smoke.spec.ts
+
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
 
       - name: Lint Rust
-        run: cargo clippy --workspace -- -D warnings
+        run: cargo clippy --locked --workspace -- -D warnings
 
       - name: Check Rust workspace
-        run: cargo check --workspace
+        run: cargo check --locked --workspace
 
       - name: Test Rust workspace
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
 
-  package:
-    name: Package ${{ matrix.platform }}
+  package-windows:
+    name: Windows candidate
+    if: ${{ !inputs.signed_release }}
     needs: preflight
-    runs-on: ${{ matrix.os }}
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: windows
-            os: windows-latest
-            bundles: msi,nsis
-
+    runs-on: windows-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 20
           cache: npm
           cache-dependency-path: package-lock.json
-
-      - name: Set up Rust stable
+      - name: Select stable Rust
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
-
-      - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
-
-      - name: Install Node.js dependencies
-        run: npm ci
-
-      - name: Build Tauri bundles
+      - run: npm ci
+      - name: Build unsigned Windows installers
         working-directory: apps/desktop
-        env:
-          CI: true
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: npx tauri build --bundles ${{ matrix.bundles }}
+        run: npx tauri build --bundles msi,nsis -- --locked
+      - uses: ./.github/actions/upload-release-platform
+        with:
+          platform: windows
 
-      - name: Generate release metadata, checksums, and SBOM
-        env:
-          RELEASE_TITLE: ${{ inputs.release_title }}
-          RELEASE_VERSION: ${{ inputs.release_version }}
+  sign-windows:
+    name: Windows Authenticode build
+    if: inputs.signed_release
+    needs: preflight
+    runs-on: windows-latest
+    environment: release-signing
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Select stable Rust
         run: |
-          release_title="${RELEASE_TITLE:-900CRM ${RELEASE_VERSION}}"
-
-          node scripts/generate-release-manifest.mjs \
-            --artifact-dir target/release/bundle \
-            --out-dir release-assets/${{ matrix.platform }} \
-            --platform ${{ matrix.platform }} \
-            --release-version "$RELEASE_VERSION" \
-            --release-title "$release_title" \
-            --release-ref "${{ github.ref_name }}" \
-            --release-sha "${{ github.sha }}"
-        shell: bash
-
-      - name: Upload packaged desktop artifacts
-        uses: actions/upload-artifact@v7
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - run: npm ci
+      - name: Federated login for the Windows signing profile
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
-          name: 900crm-${{ inputs.release_version }}-${{ matrix.platform }}-packages
-          if-no-files-found: error
-          path: |
-            target/release/bundle/**/*.msi
-            target/release/bundle/**/*.exe
-            target/release/bundle/**/*.dmg
-            target/release/bundle/**/*.deb
-            target/release/bundle/**/*.AppImage
-            target/release/bundle/**/*.rpm
-            target/release/bundle/**/*.tar.gz
-            target/release/bundle/**/*.zip
-
-      - name: Upload release metadata artifacts
-        uses: actions/upload-artifact@v7
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign and verify Windows installers
+        shell: pwsh
+        env:
+          WINDOWS_SIGNING_ENDPOINT: ${{ vars.WINDOWS_SIGNING_ENDPOINT }}
+          WINDOWS_SIGNING_ACCOUNT: ${{ vars.WINDOWS_SIGNING_ACCOUNT }}
+          WINDOWS_SIGNING_PROFILE: ${{ vars.WINDOWS_SIGNING_PROFILE }}
+          WINDOWS_PUBLISHER_SUBJECT: ${{ vars.WINDOWS_PUBLISHER_SUBJECT }}
+          VITE_900CRM_SIGNED_UPDATES: '1'
+        run: ./scripts/ci/windows-signed-build.ps1
+      - uses: ./.github/actions/upload-release-platform
         with:
-          name: 900crm-${{ inputs.release_version }}-${{ matrix.platform }}-release-metadata
-          if-no-files-found: error
-          path: release-assets/${{ matrix.platform }}/*
+          platform: windows
 
   package-linux:
     name: Package linux
     needs: preflight
-    runs-on: ubuntu-latest
-    container:
-      image: ubuntu:22.04
-    env:
-      DEBIAN_FRONTEND: noninteractive
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
+    env:
+      UBUNTU_22_04_IMAGE: ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
+      DEBIAN_12_IMAGE: debian:12@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6
 
     steps:
-      - name: Install container prerequisites
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends ca-certificates curl git tar xz-utils
-
       - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Install Ubuntu 22.04 link dependencies
-        run: bash scripts/ci/linux-ubuntu-22.04-apt.sh
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 20
-          cache: npm
-          cache-dependency-path: package-lock.json
 
-      - name: Set up Rust stable
-        run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          . "$HOME/.cargo/env"
-          rustup default stable
-
-      - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
-
-      - name: Install Node.js dependencies
-        run: npm ci
-
-      - name: Build Tauri bundles
-        working-directory: apps/desktop
+      - name: Build Linux release bundles on Ubuntu 22.04
         env:
           CI: true
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: npx tauri build --bundles deb,appimage
-
-      - name: Generate release metadata, checksums, and SBOM
-        env:
-          RELEASE_TITLE: ${{ inputs.release_title }}
-          RELEASE_VERSION: ${{ inputs.release_version }}
+          VITE_900CRM_SIGNED_UPDATES: ${{ inputs.signed_release && '1' || '0' }}
         run: |
-          release_title="${RELEASE_TITLE:-900CRM ${RELEASE_VERSION}}"
+          set -euo pipefail
+          node_root=$(dirname "$(dirname "$(command -v node)")")
+          bundle_dir="$GITHUB_WORKSPACE/target/release/bundle"
+          mkdir -p "$bundle_dir"
+          docker run --rm --init --platform linux/amd64 \
+            --mount "type=bind,source=$GITHUB_WORKSPACE,target=/repo,readonly" \
+            --mount "type=bind,source=$bundle_dir,target=/candidate-out" \
+            --mount "type=bind,source=$node_root,target=/opt/node,readonly" \
+            --env PATH=/opt/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+            --env "OUTPUT_UID=$(id -u)" --env "OUTPUT_GID=$(id -g)" \
+            --env CI --env VITE_900CRM_SIGNED_UPDATES \
+            "$UBUNTU_22_04_IMAGE" bash /repo/scripts/ci/linux-candidate-build.sh /repo /candidate-out
 
-          node scripts/generate-release-manifest.mjs \
-            --artifact-dir target/release/bundle \
-            --out-dir release-assets/linux \
-            --platform linux \
-            --release-version "$RELEASE_VERSION" \
-            --release-title "$release_title" \
-            --release-ref "${{ github.ref_name }}" \
-            --release-sha "${{ github.sha }}"
-        shell: bash
+      - name: Launch Linux candidates on Ubuntu 22.04 and Debian 12
+        run: |
+          set -euo pipefail
+          bundle_dir="$GITHUB_WORKSPACE/target/release/bundle"
+          smoke_script="$GITHUB_WORKSPACE/scripts/ci/linux-candidate-smoke.sh"
+          expected_schema=$(node scripts/ci/schema-version.mjs)
+          smoke_result=0
+          for image in "$UBUNTU_22_04_IMAGE" "$DEBIAN_12_IMAGE"; do
+            for format in deb appimage; do
+              echo "::group::$image $format runtime smoke"
+              if ! docker run --rm --init --platform linux/amd64 \
+                --mount "type=bind,source=$bundle_dir,target=/artifacts,readonly" \
+                --mount "type=bind,source=$smoke_script,target=/linux-candidate-smoke.sh,readonly" \
+                "$image" bash /linux-candidate-smoke.sh "$format" /artifacts "$expected_schema"; then
+                echo "::error::$image $format runtime smoke failed."
+                smoke_result=1
+              fi
+              echo "::endgroup::"
+            done
+          done
+          exit "$smoke_result"
 
-      - name: Upload packaged desktop artifacts
-        uses: actions/upload-artifact@v7
+      - uses: ./.github/actions/upload-release-platform
         with:
-          name: 900crm-${{ inputs.release_version }}-linux-packages
-          if-no-files-found: error
-          path: |
-            target/release/bundle/**/*.deb
-            target/release/bundle/**/*.AppImage
-            target/release/bundle/**/*.rpm
-            target/release/bundle/**/*.tar.gz
-            target/release/bundle/**/*.zip
+          platform: linux
 
-      - name: Upload release metadata artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: 900crm-${{ inputs.release_version }}-linux-release-metadata
-          if-no-files-found: error
-          path: release-assets/linux/*
-
-  publish_github_release:
-    name: Publish GitHub Release
-    needs: [package, package-linux]
-    if: ${{ inputs.publish_github_release == true || inputs.publish_github_release == 'true' }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-
+  sign-updates:
+    name: Sign the verified installers and generate the update feed
+    if: inputs.signed_release
+    needs: [sign-windows, package-linux]
+    runs-on: ubuntu-24.04
+    environment: release-signing
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v6
+      - run: bash scripts/ci/check-release-tag.sh
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 20
-
-      - name: Download workflow artifacts
-        uses: actions/download-artifact@v8
+      - name: Install locked verification and signing tools
+        run: |
+          npm ci --ignore-scripts
+          cargo fetch --locked --manifest-path scripts/updater-verify/Cargo.toml
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: release-download
-
-      - name: Validate explicit tag guard
+      - name: Verify the two package sets and prepare a flat download
+        run: node scripts/release-signed.mjs stage release-download release-signed
+      - name: Produce detached signatures on the final bytes
         env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: node scripts/release-signed.mjs sign release-signed
+      - name: Verify signatures and assemble the update feed
         run: |
-          set -euo pipefail
+          node scripts/release-signed.mjs finalize release-signed
+          node scripts/release-signed.mjs verify release-signed
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: 900crm-${{ inputs.release_version }}-signed
+          if-no-files-found: error
+          path: release-signed/*
 
-          if [ -z "$RELEASE_TAG" ]; then
-            echo "release_tag is required when publish_github_release is true." >&2
-            exit 1
-          fi
-
-          if [[ "$RELEASE_TAG" != v* ]]; then
-            echo "release_tag must start with v when publish_github_release is true." >&2
-            exit 1
-          fi
-
-          if [ "$GITHUB_REF" != "refs/tags/$RELEASE_TAG" ]; then
-            echo "Publishing requires running this workflow from refs/tags/$RELEASE_TAG." >&2
-            echo "Current ref is $GITHUB_REF." >&2
-            exit 1
-          fi
-
-          git rev-parse --verify "refs/tags/$RELEASE_TAG"
-
-      - name: Create guarded GitHub Release
+  publish_github_release:
+    name: Create a new GitHub Release draft
+    if: inputs.signed_release && inputs.publish_github_release
+    needs: sign-updates
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: bash scripts/ci/check-release-tag.sh
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 20
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: 900crm-${{ inputs.release_version }}-signed
+          path: release-signed
+      - name: Recheck the exact files for the draft
+        run: |
+          cargo fetch --locked --manifest-path scripts/updater-verify/Cargo.toml
+          node scripts/release-signed.mjs verify release-signed
+          node scripts/generate-release-notes.mjs --signed --release-version "$RELEASE_VERSION" \
+            --release-title="${RELEASE_TITLE:-900CRM $RELEASE_VERSION}" --out release-notes.md
+      - name: Create draft without replacing an earlier release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_DRAFT: ${{ inputs.release_draft }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
-          RELEASE_TITLE: ${{ inputs.release_title }}
-          RELEASE_VERSION: ${{ inputs.release_version }}
         run: |
           set -euo pipefail
-          release_title="${RELEASE_TITLE:-900CRM ${RELEASE_VERSION}}"
-
-          node scripts/generate-release-notes.mjs \
-            --release-version "$RELEASE_VERSION" \
-            --release-title "$release_title" \
-            --out release-notes.md
-
-          mapfile -d '' release_files < <(
-            find release-download -type f \( \
-              -name '*.msi' -o \
-              -name '*.exe' -o \
-              -name '*.dmg' -o \
-              -name '*.deb' -o \
-              -name '*.AppImage' -o \
-              -name '*.rpm' -o \
-              -name '*.tar.gz' -o \
-              -name '*.zip' -o \
-              -name '*-SHA256SUMS.txt' -o \
-              -name '*-release-metadata.json' -o \
-              -name '*-sbom.spdx.json' \
-            \) -print0 | sort -z
-          )
-
-          if [ "${#release_files[@]}" -eq 0 ]; then
-            echo "No release files found to upload." >&2
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "A release already exists for $RELEASE_TAG. Leave it intact." >&2
             exit 1
           fi
-
-          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" "${release_files[@]}" --clobber
-          else
-            release_args=(
-              release create "$RELEASE_TAG"
-              --repo "$GITHUB_REPOSITORY"
-              --title "$release_title"
-              --notes-file release-notes.md
-              --verify-tag
-            )
-
-            if [ "$RELEASE_DRAFT" = "true" ]; then
-              release_args+=(--draft)
-            fi
-
-            gh "${release_args[@]}" "${release_files[@]}"
-          fi
+          gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "${RELEASE_TITLE:-900CRM $RELEASE_VERSION}" --notes-file release-notes.md release-signed/*

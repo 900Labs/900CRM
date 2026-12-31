@@ -1,4 +1,4 @@
-import { expect, loadHashRoute, test } from './tauri-shim';
+import { expect, loadAppRoot, loadHashRoute, test } from './tauri-shim';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -13,7 +13,7 @@ test('loads the dashboard sample workspace and shows the follow-up on the dashbo
   page,
   assertNoConsoleErrors,
 }) => {
-  await page.goto('/');
+  await loadAppRoot(page, '/#/');
   await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Start your workspace' })).toBeVisible();
 
@@ -170,7 +170,7 @@ test('creates a contact through the visible UI and shows it in Contacts and glob
   await expect(page.getByText('Ada Lovelace')).toBeVisible();
   await expect(page.getByText('ada@example.test')).toBeVisible();
 
-  await page.getByRole('searchbox', { name: 'Search', exact: true }).fill('Ada');
+  await page.getByRole('combobox', { name: 'Search', exact: true }).fill('Ada');
   const searchResults = page.getByRole('listbox', { name: 'Search results' });
   await expect(searchResults).toBeVisible();
   await expect(searchResults.getByText('Ada Lovelace')).toBeVisible();
@@ -411,7 +411,7 @@ test('saves the current contact filters as a named view and applies it later', a
   await assertNoConsoleErrors();
 });
 
-test('saves a website bookmark on a contact workspace', async ({
+test('preserves contact address fields and a website bookmark across edits and reloads', async ({
   page,
   assertNoConsoleErrors,
 }) => {
@@ -420,6 +420,7 @@ test('saves a website bookmark on a contact workspace', async ({
   const dialog = page.getByRole('dialog', { name: 'Add Contact' });
   await dialog.getByLabel('First Name').fill('Imani');
   await dialog.getByLabel('Last Name').fill('Okello');
+  await dialog.getByLabel('Email').fill('imani@example.test');
   await dialog.getByRole('button', { name: 'Save' }).click();
   await expect(dialog).toBeHidden();
 
@@ -428,11 +429,35 @@ test('saves a website bookmark on a contact workspace', async ({
   await expect(page.getByRole('heading', { name: 'Links' })).toBeVisible();
   await expect(page.getByText('does not copy or upload the file')).toBeVisible();
 
+  const save = page.getByRole('button', { name: 'Save', exact: true });
+  const cancel = page.getByRole('button', { name: 'Cancel', exact: true });
+  await page.getByLabel('Address', { exact: true }).fill('12 Market Road');
+  await page.getByLabel('City', { exact: true }).fill('Kampala');
+  await page.getByLabel('Country', { exact: true }).fill('Uganda');
+  await save.click();
+  await expect(cancel).toBeHidden();
+
   await page.getByLabel('Link title').fill('Clinic map');
   await page.getByLabel('Website URL').fill('https://maps.example/clinic');
   await page.getByRole('button', { name: 'Add website' }).click();
   await expect(page.getByRole('button', { name: 'Clinic map' })).toBeVisible();
   await expect(page.getByText('https://maps.example/clinic')).toBeVisible();
+
+  await page.reload();
+  await expect(page.getByLabel('Address', { exact: true })).toHaveValue('12 Market Road');
+  await page.getByRole('textbox', { name: 'Email', exact: true }).fill('');
+  await page.getByLabel('Last Name', { exact: true }).fill('');
+  await page.getByLabel('City', { exact: true }).fill('');
+  await save.click();
+  await expect(cancel).toBeHidden();
+
+  await page.reload();
+  await expect(page.getByRole('textbox', { name: 'Email', exact: true })).toHaveValue('');
+  await expect(page.getByLabel('Last Name', { exact: true })).toHaveValue('');
+  await expect(page.getByLabel('Address', { exact: true })).toHaveValue('12 Market Road');
+  await expect(page.getByLabel('City', { exact: true })).toHaveValue('');
+  await expect(page.getByLabel('Country', { exact: true })).toHaveValue('Uganda');
+  await expect(page.getByRole('button', { name: 'Clinic map' })).toBeVisible();
 
   await assertNoConsoleErrors();
 });
@@ -703,17 +728,34 @@ test('saves the current pipeline filters as a named view and applies it later', 
   await expect(page.getByRole('button', { name: /Rift Clinic Electrification/ })).toBeVisible();
   await expect(page.getByRole('button', { name: /Harbor Wind Maintenance/ })).toHaveCount(0);
 
-  await page.getByLabel('View name').fill('Clinic deals');
+  await page.getByLabel('View name').fill('Clinic deals 50%');
   await page.getByRole('button', { name: 'Save view' }).click();
   await expect(page.getByLabel('Saved view', { exact: true })).toHaveValue(/view-/);
 
   await dealSearch.fill('');
   await expect(page.getByRole('button', { name: /Harbor Wind Maintenance/ })).toBeVisible();
 
-  await page.getByLabel('Saved view', { exact: true }).selectOption({ label: 'Clinic deals' });
+  await page.getByLabel('Saved view', { exact: true }).selectOption({ label: 'Clinic deals 50%' });
   await expect(dealSearch).toHaveValue('Rift Clinic');
   await expect(page.getByRole('button', { name: /Rift Clinic Electrification/ })).toBeVisible();
   await expect(page.getByRole('button', { name: /Harbor Wind Maintenance/ })).toHaveCount(0);
+
+  const remove = page.getByRole('button', { name: 'Delete view' });
+  const confirm = page.getByRole('dialog', { name: 'Confirm', exact: true });
+  await remove.focus();
+  await page.keyboard.press('Enter');
+  await expect(confirm).toContainText('Delete the saved view “Clinic deals 50%”?');
+  await page.keyboard.press('Escape');
+  await expect(confirm).toBeHidden();
+  await expect(remove).toBeFocused();
+  await page.keyboard.press('Enter');
+  await confirm.getByRole('button', { name: 'Cancel' }).press('Enter');
+  await expect(remove).toBeFocused();
+  expect(await page.evaluate(() => window.__crmSmokeCalls.includes('delete_saved_view'))).toBe(false);
+  await remove.click();
+  await confirm.getByRole('button', { name: 'Confirm', exact: true }).click();
+  await expect(page.getByLabel('Saved view', { exact: true })).toHaveValue('');
+  expect(await page.evaluate(() => window.__crmSmokeCalls.filter((name) => name === 'delete_saved_view'))).toHaveLength(1);
 
   await assertNoConsoleErrors();
 });
@@ -921,7 +963,7 @@ test('shows an account 360 workspace for an organization with linked work', asyn
   await expect(accountDialog).toBeHidden();
 
   await loadHashRoute(page, '/');
-  await page.getByRole('searchbox', { name: 'Search', exact: true }).fill('Helios');
+  await page.getByRole('combobox', { name: 'Search', exact: true }).fill('Helios');
   const searchResults = page.getByRole('listbox', { name: 'Search results' });
   await expect(searchResults).toBeVisible();
   await searchResults.getByText('Helios Account').click();
@@ -975,7 +1017,7 @@ test('routes global contact search results into direct contact detail outside th
     return { contactId: target.id };
   });
 
-  await page.getByRole('searchbox', { name: 'Search', exact: true }).fill('Zzzara');
+  await page.getByRole('combobox', { name: 'Search', exact: true }).fill('Zzzara');
   const searchResults = page.getByRole('listbox', { name: 'Search results' });
   await expect(searchResults).toBeVisible();
   await searchResults.getByText('Zzzara Searchonly').click();
@@ -1365,7 +1407,7 @@ test('creates an activity through the visible UI and shows it in Activities', as
   page,
   assertNoConsoleErrors,
 }) => {
-  await loadHashRoute(page, '/activities');
+  await loadHashRoute(page, '/activities/list');
   await expect(page.getByRole('heading', { name: 'Activities' })).toBeVisible();
 
   const today = localDateInputValue();
@@ -1387,7 +1429,7 @@ test('creates an activity through the visible UI and shows it in Activities', as
     hasText: 'Follow up on grant paperwork',
   });
   await expect(activityRow).toBeVisible();
-  await expect(activityRow.getByText('Upcoming')).toBeVisible();
+  await expect(activityRow.getByText('Pending')).toBeVisible();
 
   await activityRow.getByRole('button', { name: 'Snooze' }).click();
   const thisWeekSection = page.locator('.activity-bucket').filter({
@@ -1413,7 +1455,7 @@ test('saves the current activity filters as a named view and applies it later', 
   page,
   assertNoConsoleErrors,
 }) => {
-  await loadHashRoute(page, '/activities');
+  await loadHashRoute(page, '/activities/list');
   await expect(page.getByRole('heading', { name: 'Activities' })).toBeVisible();
 
   const today = localDateInputValue();

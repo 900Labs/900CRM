@@ -12,7 +12,7 @@
   import { uiStore } from '$lib/stores/ui';
   import { settingsStore } from '$lib/stores/settings';
   import { getDeal, DEAL_STAGES, type Deal, type DealStage } from '$lib/api/deals';
-  import { listActivities, type Activity } from '$lib/api/activities';
+  import { listAllActivities, type Activity } from '$lib/api/activities';
   import {
     filterActivitiesByRelationship,
     loadActivityLinkIndex,
@@ -39,6 +39,7 @@
     formatRelativeTime,
   } from '$lib/utils/formatters';
   import { navigateHash } from '$lib/utils/hashRouter';
+  import DealQuote from '$lib/components/DealQuote.svelte';
   import ActivityFeed from '$lib/components/ActivityFeed.svelte';
   import LogJustHappened from '$lib/components/LogJustHappened.svelte';
   import EmptyState from '$lib/components/EmptyState.svelte';
@@ -61,7 +62,7 @@
   let showDeleteConfirm = $state(false);
   let loadError = $state<string | null>(null);
   let loadedDealId = '';
-  let lastActivityRefreshVersion = -1;
+  let activityLoadRequest = 0;
 
   let dealName = $state('');
   let dealValue = $state(0);
@@ -72,6 +73,7 @@
   let isDirty = $state(false);
 
   let activities = $state<Activity[]>([]);
+  let lastLoggedActivityId = $state<string | null>(null);
   let activitiesLoading = $state(false);
   let activityContextError = $state<string | null>(null);
   let activityLinkIndex = $state<ActivityLinkIndex>({});
@@ -148,17 +150,8 @@
   });
 
   $effect(() => {
-    if (!deal || loadedDealId !== dealId) {
-      return;
-    }
-    const version = activityStore.relationshipRefreshVersion;
-    if (lastActivityRefreshVersion === version) {
-      return;
-    }
-    lastActivityRefreshVersion = version;
-    if (version > 0) {
-      void loadActivities();
-    }
+    void activityStore.relationshipRefreshVersion;
+    if (dealId) void loadActivities(dealId);
   });
 
   function populateForm(next: Deal) {
@@ -179,7 +172,7 @@
       deal = loaded;
       dealStore.selectDeal(loaded);
       populateForm(loaded);
-      await Promise.all([loadRelationships(loaded), loadActivities()]);
+      await loadRelationships(loaded);
     } catch (err) {
       console.error('[DealDetail] Failed to load deal:', err);
       loadError = t('deals.notFound');
@@ -206,28 +199,33 @@
     }
   }
 
-  async function loadActivities() {
+  async function loadActivities(id: string) {
+    const request = ++activityLoadRequest;
+    const isCurrent = () => request === activityLoadRequest && id === dealId;
     activitiesLoading = true;
     activityContextError = null;
     try {
-      const allActivities = await listActivities({
+      const allActivities = await listAllActivities({
         sortBy: 'dueDate',
         sortDir: 'asc',
+        relatedEntity: { type: 'deal', id },
         pageSize: 500,
       });
       const [linkIndex, lookups] = await Promise.all([
         loadActivityLinkIndex(allActivities.map((activity) => activity.id)),
         loadActivityRelationshipLookups(),
       ]);
+      if (!isCurrent()) return;
       activities = allActivities;
       activityLinkIndex = linkIndex;
       activityLookups = lookups;
     } catch (err) {
+      if (!isCurrent()) return;
       console.error('[DealDetail] Failed to load activities:', err);
       activityContextError = t('deals.guidance.activityContextFailed');
       activities = [];
     } finally {
-      activitiesLoading = false;
+      if (isCurrent()) activitiesLoading = false;
     }
   }
 
@@ -282,17 +280,18 @@
 
   async function handleStageChange(event: Event) {
     if (!deal) return;
-    const stage = (event.target as HTMLSelectElement).value as DealStage;
+    const select = event.currentTarget as HTMLSelectElement;
+    const stage = select.value as DealStage;
     if (!DEAL_STAGES.includes(stage) || stage === deal.stage) {
       return;
     }
     isSaving = true;
     try {
-      await dealStore.moveDealStage(deal.id, stage);
-      const updated = await getDeal(deal.id);
+      const updated = await dealStore.moveDealStage(deal.id, stage);
       deal = updated;
-      populateForm(updated);
+      if (!isDirty) populateForm(updated);
     } catch (err) {
+      select.value = deal.stage;
       console.error('[DealDetail] Stage move error:', err);
     } finally {
       isSaving = false;
@@ -342,7 +341,7 @@
       isSaving = true;
       try {
         await activityStore.markComplete(nextStep.activityId);
-        await loadActivities();
+        await loadActivities(dealId);
       } catch (err) {
         console.error('[DealDetail] Complete next step error:', err);
       } finally {
@@ -374,7 +373,7 @@
   }
 </script>
 
-<div class="page-content deal-detail-page">
+<div class="page-content deal-detail-page" data-workspace-draft={isDirty || undefined}>
   {#if isLoading}
     <div class="detail-loading" aria-live="polite" aria-label={t('common.loading')}>
       <div class="skeleton skeleton-header"></div>
@@ -395,7 +394,7 @@
     <div class="page-header">
       <div class="header-left">
         <button class="btn-back" onclick={handleBack} type="button" aria-label={t('deals.backToPipeline')}>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <svg class="direction-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
             <path d="M19 12H5M12 5l-7 7 7 7"/>
           </svg>
           {t('deals.backToPipeline')}
@@ -456,6 +455,13 @@
         {/if}
       </div>
     </section>
+
+    <DealQuote
+      {dealId}
+      dealName={deal.name}
+      dealCurrency={deal.currency}
+      suggestedCustomer={organizationName ?? primaryContactName ?? ''}
+    />
 
     <div class="detail-grid">
       <div class="detail-main">
@@ -540,9 +546,9 @@
           </div>
           <div class="card-body">
             <LogJustHappened
-              dealId={dealId}
+              {dealId}
               contactId={deal?.contactId}
-              onlogged={() => void loadActivities()}
+              onlogged={(activity) => { lastLoggedActivityId = activity.id; }}
             />
             {#if activityContextError}
               <p class="inline-error">{activityContextError}</p>
@@ -558,6 +564,9 @@
                 activities={dealActivities}
                 loading={activitiesLoading}
                 maxItems={12}
+                pageable
+                paginationKey={dealId}
+                revealActivityId={lastLoggedActivityId}
                 relationshipsByActivityId={activityRelationships}
                 showRelationshipBreadcrumbs={true}
                 onNavigateEntity={handleActivityEntityNavigate}
@@ -675,9 +684,6 @@
     font-weight: var(--weight-semibold);
   }
 
-  .health-success { background: #E8F5EC; color: #2D8659; }
-  .health-warning { background: #FFF8E1; color: #D4A017; }
-  .health-danger { background: #FFF0F0; color: #C0392B; }
   .health-neutral { background: var(--surface-raised); color: var(--text-secondary); }
 
   .detail-grid {
@@ -717,7 +723,7 @@
     color: var(--text-accent);
     cursor: pointer;
     padding: 0;
-    text-align: left;
+    text-align: start;
   }
 
   .meta-line,
@@ -730,20 +736,6 @@
   .inline-error {
     color: var(--text-danger);
   }
-
-  .stage-badge {
-    font-size: var(--text-xs);
-    font-weight: var(--weight-medium);
-    border-radius: 9999px;
-    padding: 2px var(--space-2);
-  }
-
-  .stage-lead { background: #E8F4F7; color: #20808D; }
-  .stage-qualified { background: #E8F5EC; color: #2D8659; }
-  .stage-proposal { background: #FFF8E1; color: #D4A017; }
-  .stage-negotiation { background: #FEF3E2; color: #A84B2F; }
-  .stage-closedWon { background: #E8F5EC; color: #2D8659; }
-  .stage-closedLost { background: #FFF0F0; color: #C0392B; }
 
   .detail-loading,
   .detail-error {

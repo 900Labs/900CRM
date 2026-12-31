@@ -57,7 +57,8 @@ export function formatDate(
 ): string {
   if (!iso) return '';
 
-  const date = new Date(iso);
+  const value = iso.trim();
+  const date = new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T00:00:00` : value);
   if (isNaN(date.getTime())) return '';
 
   const year  = date.getFullYear();

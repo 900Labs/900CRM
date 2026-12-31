@@ -30,32 +30,53 @@ if (args.has('help') || args.has('h')) {
 
 const sampleMode = args.has('sample');
 const releaseVersion = stringArg('release-version') ?? (sampleMode ? '0.0.0-sample' : undefined);
+const releaseRef = stringArg('release-ref');
+const releaseSha = stringArg('release-sha');
+const forPublication = args.has('for-publication');
 const requiredPlatforms = csvArg('platforms') ?? defaultPlatforms;
 const artifactRoot = resolveFromRepo(stringArg('artifact-root') ?? (sampleMode ? sampleArtifactRoot : defaultArtifactRoot));
+
+if (forPublication && (!releaseVersion || !releaseRef || !releaseSha || sampleMode)) {
+  fail('--for-publication requires real package inputs and --release-version, --release-ref, and --release-sha.');
+}
 
 if (sampleMode) {
   createSampleDownloadedArtifacts(artifactRoot, releaseVersion);
 }
 
-await verifyArtifactRoot({ artifactRoot, releaseVersion, requiredPlatforms });
+await verifyArtifactRoot({ artifactRoot, releaseVersion, releaseRef, releaseSha, requiredPlatforms, forPublication });
 
-async function verifyArtifactRoot({ artifactRoot: root, releaseVersion: expectedReleaseVersion, requiredPlatforms: platforms }) {
+async function verifyArtifactRoot({ artifactRoot: root, requiredPlatforms: platforms, ...expectations }) {
   if (!existsSync(root)) {
     fail(`Artifact root does not exist: ${toDisplayPath(root)}`);
   }
 
   const allFiles = collectFiles(root);
   const metadataFiles = allFiles.filter((filePath) => path.basename(filePath).endsWith(metadataSuffix));
+  const packageFiles = allFiles.filter(isPackageFile);
   if (metadataFiles.length === 0) {
     fail(`No ${metadataSuffix} files found under ${toDisplayPath(root)}.`);
   }
 
   const metadataByPlatform = new Map();
+  const verifiedFiles = new Set();
+  const releaseFiles = allFiles.filter(isReleaseFile);
   const summaries = [];
+
+  if (expectations.forPublication) {
+    const releaseNames = new Set();
+    for (const file of releaseFiles) {
+      const name = path.basename(file);
+      if (releaseNames.has(name)) {
+        fail(`Duplicate publication asset basename: ${name}.`);
+      }
+      releaseNames.add(name);
+    }
+  }
 
   for (const metadataPath of metadataFiles) {
     const metadata = readJson(metadataPath);
-    const platform = validateMetadataEnvelope(metadata, metadataPath, expectedReleaseVersion);
+    const platform = validateMetadataEnvelope(metadata, metadataPath, expectations);
     if (metadataByPlatform.has(platform)) {
       fail(`Multiple metadata files found for platform "${platform}".`);
     }
@@ -64,10 +85,22 @@ async function verifyArtifactRoot({ artifactRoot: root, releaseVersion: expected
     const checksumPath = findNamedFile(allFiles, metadata.generatedFiles?.checksums, metadataPath, checksumSuffix);
     const sbomPath = findNamedFile(allFiles, metadata.generatedFiles?.sbom, metadataPath, sbomSuffix);
 
-    validateChecksums(checksumPath, metadata);
+    validateChecksums(checksumPath, metadata, expectations.forPublication);
     validateSbom(sbomPath);
-    await validateArtifacts(root, allFiles, metadata);
     validateExpectedPackageKinds(metadata);
+    for (const verifiedFile of [metadataPath, checksumPath, sbomPath]) {
+      if (expectations.forPublication && verifiedFiles.has(verifiedFile)) {
+        fail(`Publication file appears in multiple manifests: ${toDisplayPath(verifiedFile)}.`);
+      }
+      verifiedFiles.add(verifiedFile);
+    }
+    for (const artifact of metadata.artifacts) {
+      const verifiedFile = await findMatchingPackageFile(root, packageFiles, artifact);
+      if (expectations.forPublication && verifiedFiles.has(verifiedFile)) {
+        fail(`Publication file appears in multiple manifests: ${toDisplayPath(verifiedFile)}.`);
+      }
+      verifiedFiles.add(verifiedFile);
+    }
 
     summaries.push({
       platform,
@@ -82,6 +115,16 @@ async function verifyArtifactRoot({ artifactRoot: root, releaseVersion: expected
   if (missingPlatforms.length > 0) {
     fail(`Missing required platform metadata: ${missingPlatforms.join(', ')}.`);
   }
+  if (expectations.forPublication) {
+    const unexpectedPlatforms = [...metadataByPlatform.keys()].filter((platform) => !platforms.includes(platform));
+    if (unexpectedPlatforms.length > 0) {
+      fail(`Unexpected platform metadata: ${unexpectedPlatforms.join(', ')}.`);
+    }
+    const unverifiedFile = releaseFiles.find((file) => !verifiedFiles.has(file));
+    if (unverifiedFile) {
+      fail(`Publication file is not covered by the release manifests: ${toDisplayPath(unverifiedFile)}.`);
+    }
+  }
 
   summaries.sort((left, right) => left.platform.localeCompare(right.platform));
   for (const summary of summaries) {
@@ -92,7 +135,7 @@ async function verifyArtifactRoot({ artifactRoot: root, releaseVersion: expected
   console.log(`Release artifact verification passed for ${platforms.join(', ')} under ${toDisplayPath(root)}.`);
 }
 
-function validateMetadataEnvelope(metadata, metadataPath, expectedReleaseVersion) {
+function validateMetadataEnvelope(metadata, metadataPath, expectations) {
   const label = toDisplayPath(metadataPath);
 
   if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
@@ -107,22 +150,36 @@ function validateMetadataEnvelope(metadata, metadataPath, expectedReleaseVersion
   if (!isNonEmptyString(metadata.releaseVersion)) {
     fail(`Metadata releaseVersion must be a non-empty string in ${label}.`);
   }
-  if (expectedReleaseVersion && metadata.releaseVersion !== expectedReleaseVersion) {
+  if (expectations.releaseVersion && metadata.releaseVersion !== expectations.releaseVersion) {
     fail(
-      `Metadata releaseVersion mismatch in ${label}: expected ${expectedReleaseVersion}, found ${metadata.releaseVersion}.`
+      `Metadata releaseVersion mismatch in ${label}: expected ${expectations.releaseVersion}, found ${metadata.releaseVersion}.`
     );
+  }
+  if (expectations.releaseRef && metadata.releaseRef !== expectations.releaseRef) {
+    fail(`Metadata releaseRef mismatch in ${label}: expected ${expectations.releaseRef}, found ${metadata.releaseRef}.`);
+  }
+  if (expectations.releaseSha && metadata.releaseSha !== expectations.releaseSha) {
+    fail(`Metadata releaseSha mismatch in ${label}: expected ${expectations.releaseSha}, found ${metadata.releaseSha}.`);
+  }
+  if (expectations.forPublication && metadata.app?.version !== expectations.releaseVersion) {
+    fail(`Metadata app version mismatch in ${label}: expected ${expectations.releaseVersion}, found ${metadata.app?.version}.`);
   }
   if (!Array.isArray(metadata.artifacts) || metadata.artifacts.length === 0) {
     fail(`Metadata artifacts must be a non-empty array in ${label}.`);
   }
 
   const seenRelativePaths = new Set();
+  const seenFileNames = new Set();
   for (const artifact of metadata.artifacts) {
     validateMetadataArtifact(artifact, label);
     if (seenRelativePaths.has(artifact.relativePath)) {
       fail(`Duplicate metadata artifact relativePath "${artifact.relativePath}" in ${label}.`);
     }
     seenRelativePaths.add(artifact.relativePath);
+    if (seenFileNames.has(artifact.fileName)) {
+      fail(`Duplicate metadata artifact basename "${artifact.fileName}" in ${label}.`);
+    }
+    seenFileNames.add(artifact.fileName);
   }
 
   return metadata.platform;
@@ -156,9 +213,14 @@ function validateMetadataArtifact(artifact, metadataLabel) {
   }
 }
 
-function validateChecksums(checksumPath, metadata) {
+function validateChecksums(checksumPath, metadata, forPublication) {
   const entries = parseChecksumFile(checksumPath);
-  const expected = new Map(metadata.artifacts.map((artifact) => [artifact.relativePath, artifact.sha256.toLowerCase()]));
+  // Previously downloaded manifests may still have bundle paths in the checksum list.
+  const useLegacyPaths = !forPublication && metadata.artifacts.every((artifact) => entries.has(artifact.relativePath));
+  const expected = new Map(metadata.artifacts.map((artifact) => [
+    useLegacyPaths ? artifact.relativePath : artifact.fileName,
+    artifact.sha256.toLowerCase()
+  ]));
 
   if (entries.size !== expected.size) {
     fail(
@@ -166,19 +228,13 @@ function validateChecksums(checksumPath, metadata) {
     );
   }
 
-  for (const [relativePath, sha256] of expected) {
-    const actual = entries.get(relativePath);
+  for (const [name, sha256] of expected) {
+    const actual = entries.get(name);
     if (actual === undefined) {
-      fail(`Checksum file is missing metadata artifact ${relativePath}.`);
+      fail(`Checksum file is missing metadata artifact ${name}.`);
     }
     if (actual !== sha256) {
-      fail(`Checksum mismatch for ${relativePath}: metadata ${sha256}, checksum file ${actual}.`);
-    }
-  }
-
-  for (const relativePath of entries.keys()) {
-    if (!expected.has(relativePath)) {
-      fail(`Checksum file contains artifact not present in metadata: ${relativePath}.`);
+      fail(`Checksum mismatch for ${name}: metadata ${sha256}, checksum file ${actual}.`);
     }
   }
 }
@@ -190,15 +246,15 @@ function parseChecksumFile(checksumPath) {
     if (!line.trim()) {
       continue;
     }
-    const match = line.match(/^([a-f0-9]{64})\s+(.+)$/i);
+    const match = line.match(/^([a-f0-9]{64}) [ *](.+)$/i);
     if (!match) {
       fail(`Invalid checksum line ${index + 1} in ${toDisplayPath(checksumPath)}.`);
     }
-    const relativePath = toPosixPath(match[2].trim());
-    if (entries.has(relativePath)) {
-      fail(`Duplicate checksum entry for ${relativePath} in ${toDisplayPath(checksumPath)}.`);
+    const name = match[2];
+    if (entries.has(name)) {
+      fail(`Duplicate checksum entry for ${name} in ${toDisplayPath(checksumPath)}.`);
     }
-    entries.set(relativePath, match[1].toLowerCase());
+    entries.set(name, match[1].toLowerCase());
   }
   return entries;
 }
@@ -216,30 +272,9 @@ function validateSbom(sbomPath) {
   }
 }
 
-async function validateArtifacts(root, allFiles, metadata) {
-  for (const artifact of metadata.artifacts) {
-    const candidate = await findMatchingPackageFile(root, allFiles, artifact);
-    const stats = statSync(candidate);
-    if (stats.size !== artifact.sizeBytes) {
-      fail(
-        `Package size mismatch for ${artifact.relativePath}: metadata ${artifact.sizeBytes}, file ${stats.size} at ${toDisplayPath(candidate)}.`
-      );
-    }
-    const sha256 = await sha256File(candidate);
-    if (sha256 !== artifact.sha256.toLowerCase()) {
-      fail(
-        `Package sha256 mismatch for ${artifact.relativePath}: metadata ${artifact.sha256}, file ${sha256} at ${toDisplayPath(candidate)}.`
-      );
-    }
-  }
-}
-
-async function findMatchingPackageFile(root, allFiles, artifact) {
+async function findMatchingPackageFile(root, packageFiles, artifact) {
   const relativePath = toPosixPath(artifact.relativePath);
-  const candidateFiles = allFiles.filter((filePath) => {
-    if (!isPackageFile(filePath)) {
-      return false;
-    }
+  const candidateFiles = packageFiles.filter((filePath) => {
     const rootRelative = toPosixPath(path.relative(root, filePath));
     return rootRelative === relativePath || rootRelative.endsWith(`/${relativePath}`) || path.basename(filePath) === artifact.fileName;
   });
@@ -264,23 +299,14 @@ async function findMatchingPackageFile(root, allFiles, artifact) {
 
 function validateExpectedPackageKinds(metadata) {
   const expectations = {
-    windows: [
-      { label: 'msi', matches: (artifact) => artifact.kind.includes('msi') || artifact.fileName.endsWith('.msi') },
-      { label: 'nsis/exe', matches: (artifact) => artifact.kind.includes('nsis') || artifact.fileName.endsWith('.exe') }
-    ],
-    macos: [{ label: 'dmg', matches: (artifact) => artifact.kind.includes('dmg') || artifact.fileName.endsWith('.dmg') }],
-    linux: [
-      { label: 'deb', matches: (artifact) => artifact.kind.includes('deb') || artifact.fileName.endsWith('.deb') },
-      {
-        label: 'AppImage',
-        matches: (artifact) => artifact.kind.toLowerCase().includes('appimage') || artifact.fileName.endsWith('.AppImage')
-      }
-    ]
+    windows: ['.msi', '.exe'],
+    macos: ['.dmg'],
+    linux: ['.deb', '.AppImage']
   };
 
-  for (const expectation of expectations[metadata.platform] ?? []) {
-    if (!metadata.artifacts.some(expectation.matches)) {
-      fail(`Missing expected ${metadata.platform} package kind: ${expectation.label}.`);
+  for (const suffix of expectations[metadata.platform] ?? []) {
+    if (!metadata.artifacts.some((artifact) => artifact.fileName.endsWith(suffix))) {
+      fail(`Missing expected ${metadata.platform} package kind: ${suffix}.`);
     }
   }
 }
@@ -288,7 +314,9 @@ function validateExpectedPackageKinds(metadata) {
 function findNamedFile(allFiles, expectedName, metadataPath, fallbackSuffix) {
   const candidates = [];
   if (isNonEmptyString(expectedName)) {
-    candidates.push(...allFiles.filter((filePath) => path.basename(filePath) === expectedName));
+    candidates.push(...allFiles.filter((filePath) =>
+      expectedName.endsWith(fallbackSuffix) && path.basename(filePath) === expectedName
+    ));
   }
   if (candidates.length === 0) {
     const metadataBase = path.basename(metadataPath, metadataSuffix);
@@ -398,7 +426,7 @@ function createSampleDownloadedArtifacts(root, version) {
     artifacts.sort((left, right) => left.relativePath.localeCompare(right.relativePath));
     writeFileSync(
       path.join(metadataRoot, checksumsFileName),
-      `${artifacts.map((artifact) => `${artifact.sha256}  ${artifact.relativePath}`).join('\n')}\n`
+      `${artifacts.map((artifact) => `${artifact.sha256}  ${artifact.fileName}`).join('\n')}\n`
     );
     writeJson(path.join(metadataRoot, metadataFileName), metadata);
     writeJson(path.join(metadataRoot, sbomFileName), sbom);
@@ -443,6 +471,9 @@ Usage:
 Options:
   --artifact-root <dir>       Downloaded workflow artifact root. Defaults to release-download.
   --release-version <value>   Require every metadata file to use this release version.
+  --release-ref <value>       Require every metadata file to use this Git ref name.
+  --release-sha <value>       Require every metadata file to use this Git commit SHA.
+  --for-publication          Require flat checksum names and verify all publishable packages.
   --platforms <csv>           Required platforms. Defaults to windows,macos,linux.
   --sample                    Create and verify deterministic synthetic artifacts under dist/.
   --help, -h                  Show this help.
@@ -507,6 +538,10 @@ function writeJson(filePath, value) {
 
 function isPackageFile(filePath) {
   return packageExtensions.some((suffix) => filePath.endsWith(suffix));
+}
+
+function isReleaseFile(filePath) {
+  return isPackageFile(filePath) || [metadataSuffix, checksumSuffix, sbomSuffix].some((suffix) => filePath.endsWith(suffix));
 }
 
 function isNonEmptyString(value) {

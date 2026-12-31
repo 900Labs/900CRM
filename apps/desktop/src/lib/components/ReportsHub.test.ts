@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { render, screen, waitFor } from '@testing-library/svelte';
+import { render, screen, waitFor, within } from '@testing-library/svelte';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const {
@@ -20,6 +20,7 @@ const {
 vi.mock('$lib/i18n', () => ({
   t: (key: string, params?: Record<string, string | number>) => {
     if (key === 'reports.generatedAt') return `Generated ${params?.value}`;
+    if (key === 'reports.pipeline.stagePair') return `${params?.from} to ${params?.to}`;
     return key;
   },
 }));
@@ -30,11 +31,11 @@ vi.mock('$lib/api/reports', () => ({
 }));
 
 vi.mock('$lib/api/activities', () => ({
-  listActivities: listActivitiesMock,
+  listAllActivities: listActivitiesMock,
 }));
 
 vi.mock('$lib/api/deals', () => ({
-  listDeals: listDealsMock,
+  listAllDeals: listDealsMock,
 }));
 
 vi.mock('$lib/utils/activityRelationships', () => ({
@@ -68,20 +69,23 @@ describe('Reports route', () => {
     loadActivityLinkIndexMock.mockResolvedValue({});
   });
 
-  it('renders current pipeline and activity report data', async () => {
+  it('separates current stage shares from direct conversions and hides unobserved pairs', async () => {
     getPipelineConversionReportMock.mockResolvedValueOnce({
       generated_at: '2026-07-08T12:00:00Z',
       total_deals: 4,
-      open_deals: 2,
+      open_deals: 3,
       closed_won: 1,
-      closed_lost: 1,
-      overall_win_rate: 0.5,
+      closed_lost: 0,
+      overall_win_rate: 1,
       stage_metrics: [
-        { stage: 'Lead', count: 2, total_value: 0, weighted_value: 0, stage_share: 0.5 },
-        { stage: 'Proposal', count: 1, total_value: 0, weighted_value: 0, stage_share: 0.25 },
+        { stage: 'Lead', count: 1, total_value: 0, weighted_value: 0, stage_share: 0.25 },
+        { stage: 'Qualified', count: 2, total_value: 0, weighted_value: 0, stage_share: 0.5 },
+        { stage: 'Closed Won', count: 1, total_value: 0, weighted_value: 0, stage_share: 0.25 },
       ],
       transition_metrics: [
-        { from_stage: 'Lead', to_stage: 'Qualified', from_count: 2, to_count: 1, ratio: 0.5 },
+        { from_stage: 'Lead', to_stage: 'Qualified', from_count: 3, to_count: 1, ratio: 1 / 3 },
+        { from_stage: 'Qualified', to_stage: 'Proposal', from_count: 2, to_count: 0, ratio: 0 },
+        { from_stage: 'Proposal', to_stage: 'Negotiation', from_count: 0, to_count: 0, ratio: 0 },
       ],
     });
     getActivityFunnelReportMock.mockResolvedValueOnce({
@@ -111,14 +115,46 @@ describe('Reports route', () => {
       expect(getActivityFunnelReportMock).toHaveBeenCalledOnce();
     });
 
-    expect((await screen.findAllByText('50.0%')).length).toBeGreaterThan(0);
+    const snapshot = within(await screen.findByRole('list', { name: 'reports.pipeline.stageDistribution' }));
+    expect(snapshot.getByText('deals.stages.lead')).toBeTruthy();
+    expect(snapshot.getByText('2 / 50.0%')).toBeTruthy();
+    const conversions = within(screen.getByRole('list', { name: 'reports.pipeline.directConversion' }));
+    expect(screen.getByText('reports.pipeline.directConversionNote')).toBeTruthy();
+    expect(conversions.getAllByRole('listitem')).toHaveLength(2);
+    expect(conversions.getByText('deals.stages.lead to deals.stages.qualified')).toBeTruthy();
+    expect(conversions.getByText('33.3%')).toBeTruthy();
+    expect(conversions.getByText('1 / 3')).toBeTruthy();
+    expect(conversions.getByText('0.0%')).toBeTruthy();
+    expect(conversions.getByText('0 / 2')).toBeTruthy();
     expect(screen.getByText('reports.pipeline.title')).toBeTruthy();
     expect(screen.getByText('reports.activity.title')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'reports.exportSnapshot' })).toBeTruthy();
-    expect(screen.getByText('deals.stages.lead')).toBeTruthy();
-    expect(screen.getByText('deals.stages.lead -> deals.stages.qualified')).toBeTruthy();
     expect(screen.getByText('reports.activity.dueBuckets.title')).toBeTruthy();
     expect(screen.getByText('66.7% / 2/3')).toBeTruthy();
+  });
+
+  it('shows a snapshot without inventing conversion for a deal first recorded as won', async () => {
+    getPipelineConversionReportMock.mockResolvedValueOnce({
+      generated_at: '2026-07-08T12:00:00Z',
+      total_deals: 1,
+      open_deals: 0,
+      closed_won: 1,
+      closed_lost: 0,
+      overall_win_rate: 1,
+      stage_metrics: [
+        { stage: 'Closed Won', count: 1, total_value: 0, weighted_value: 0, stage_share: 1 },
+      ],
+      transition_metrics: [
+        { from_stage: 'Negotiation', to_stage: 'Closed Won', from_count: 0, to_count: 0, ratio: 0 },
+      ],
+    });
+    getActivityFunnelReportMock.mockResolvedValueOnce(null);
+
+    render(Reports);
+
+    expect(await screen.findByText('reports.pipeline.emptyConversion')).toBeTruthy();
+    expect(screen.getByText('1 / 100.0%')).toBeTruthy();
+    expect(screen.queryByRole('list', { name: 'reports.pipeline.directConversion' })).toBeNull();
   });
 
   it('tells a first-run user how to fill empty reports', async () => {

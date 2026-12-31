@@ -1,10 +1,18 @@
 # Import And Export
 
-Date: 2026-06-25
+Date: 2026-12-27
 
 This document describes the current import/export behavior in 900CRM. It is
 based on the desktop UI, Tauri command layer, and `crm-core` services as they
 exist today.
+
+See [Folder and USB merge](FOLDER_MERGE.md) for transferring related records
+and quotes by stable ID. Its transfer files use a separate format and workflow.
+[Backups](BACKUP_RESTORE.md) can be encrypted. CSV and JSON exports stay readable.
+
+Return [Pocket logs](SLICE_8.md#take-selected-contacts-with-you) through
+**Settings → Data → 900CRM Pocket**. The general JSON importer uses a
+different format. Pocket requires review before adding completed activities.
 
 ## Current Scope
 
@@ -40,8 +48,23 @@ not importable and do not grant permissions, activate clients, create tokens or
 secrets, or connect to MCP, AI, sync, or remote-client behavior through the
 import/export surface.
 
-Import and export use local files selected by the user. There is no cloud import
-service, no remote export destination, and no automatic upload.
+Choose a local file in the native dialog. Import preview, preflight and import
+use that selection. Exports require a separate save dialog. If a selection
+expires or the application restarts, select the file again. There is no
+automatic upload.
+
+### Spreadsheet text
+
+CSV exports prefix text that a spreadsheet could interpret as a formula with
+an apostrophe. This includes phone numbers starting with `+`. Numeric amounts
+stay numeric. When a file supports reimport and needs this protection, a final
+`__900crm_csv_formula_escaped_v1` column records the affected positions per row.
+The preview and importer use those positions to remove only the added prefix.
+
+Keep the metadata column and original column order together when reimporting.
+Use JSON for transfers that need to preserve original text through other tools.
+One-way reports and diagnostic exports protect spreadsheet text without adding
+a reimport column.
 
 JSON import is intentionally limited to direct local `.json` files containing a
 flat array of objects. Source object keys can match supported target fields
@@ -100,7 +123,7 @@ fields, and flexible row widths.
 Rows with a blank required field are skipped by the parser for flat entity
 imports:
 
-- contacts require `first_name`;
+- person contacts require `first_name`. A legacy `organization` contact uses `org_name`.
 - deals require `title`;
 - activities require `activity_type` and `title`;
 - organizations require `name`;
@@ -119,7 +142,8 @@ Direct JSON import accepts a top-level array of flat objects using the same
 fields as the matching JSON export:
 
 - contacts: `first_name`, `last_name`, `org_name`, `email`, `phone`, `address`,
-  `city`, `country`, and `notes`;
+  `city`, `country`, `notes`, `contact_type`, `lifecycle`, `owner`, and the export-only
+  reference `organization_id`;
 - deals: `title`, `value`, `currency`, `stage`, `expected_close`, and `notes`;
 - activities: `activity_type`, `title`, `description`, `due_date`,
   `completed`, `contact_id`, and `deal_id`;
@@ -157,9 +181,12 @@ Supported contact import target fields:
 
 | Field | Required | Notes |
 |---|---|---|
-| `first_name` | Yes | Blank rows are skipped. |
+| `first_name` | For people | Keep this header for direct CSV import. It may be blank on a legacy organization contact. |
 | `last_name` | No | Optional person field. |
-| `org_name` | No | Legacy organization/company display field. |
+| `org_name` | For legacy organizations | Company display name on a contact. |
+| `contact_type` | No | `person` by default, or `organization` for a legacy contact. |
+| `lifecycle` | No | `lead` or `customer` for people. Defaults to `customer`. |
+| `owner` | No | Local owner name for a new contact. |
 | `email` | No | Validated by contact creation logic when present. |
 | `phone` | No | Imported as text. |
 | `address` | No | Legacy single-line address field. |
@@ -172,9 +199,12 @@ header is mapped to a supported target field or skipped. The UI suggests common
 aliases such as `firstname`, `givenname`, `company`, `emailaddress`, and
 `telephone`.
 
-Contact export writes these same fields with a header row. It exports up to
-100,000 active contacts sorted by `first_name` ascending through the contact
-listing path.
+Contact CSV and JSON exports include every active contact, including those
+outside the visible page. Both formats sort by `first_name` and then by ID.
+They include the fields above, supported custom fields and `organization_id`.
+That ID identifies a record in the original workspace. Re-import leaves the
+relationship unset. Link the contact to the correct organization after import.
+Use a [local backup](BACKUP_RESTORE.md) to move a whole workspace with its links.
 
 ## Organization CSV
 
@@ -209,11 +239,18 @@ Supported deal import fields:
 | Field | Required | Notes |
 |---|---|---|
 | `title` | Yes | Blank rows are skipped. |
-| `value` | No | Parsed as a decimal number; invalid or missing values become `0.0`. |
+| `value` | No | Use a finite nonnegative number such as `1234.50`. A new deal defaults to zero if blank. |
 | `currency` | No | Defaults to `USD` if omitted. |
 | `stage` | No | Defaults to `Lead` if omitted. |
 | `expected_close` | No | Stored as provided by the create path. |
 | `notes` | No | Imported as deal notes. |
+
+Preflight reports invalid amounts by source row in `validation_errors`,
+separately from duplicate warnings. Leave currency symbols and grouping
+separators out of the amount. For example, enter `10000` and put `USD` in
+`currency`. If you continue, the importer skips invalid rows before creating
+or merging any deal from them. New deals get the stage's default probability,
+including 50% for Proposal.
 
 Mapped deal import can accept arbitrary source headers as long as each source
 header is mapped to a supported target field or skipped. The UI suggests common
@@ -294,7 +331,7 @@ Supported tag definition import fields:
 | Field | Required | Notes |
 |---|---|---|
 | `name` | Yes | Blank rows are skipped. Existing active tag names are skipped rather than merged. |
-| `color` | No | Optional color value. Blank values use the normal tag default color. |
+| `color` | No | Use six hexadecimal digits after `#`, such as `#6366f1`. Blank values use the default. Preview and import reject other formats. |
 
 Mapped tag definition import can accept arbitrary source headers as long as each
 source header is mapped to `name`, `color`, or skipped. The UI suggests aliases
@@ -429,7 +466,8 @@ JSON exports are pretty-printed arrays of objects. They use the same flat fields
 as the matching CSV export:
 
 - contacts: `first_name`, `last_name`, `org_name`, `email`, `phone`, `address`,
-  `city`, `country`, and `notes`;
+  `city`, `country`, `notes`, `contact_type`, `lifecycle`, `owner`, and the export-only
+  reference `organization_id`;
 - deals: `title`, `value`, `currency`, `stage`, `expected_close`, and `notes`;
 - activities: `activity_type`, `title`, `description`, `due_date`,
   `completed`, `contact_id`, and `deal_id`;
@@ -454,8 +492,7 @@ as the matching CSV export:
 
 JSON export uses the same active-row listing boundaries as CSV export:
 
-- contacts export up to 100,000 active contacts sorted by `first_name`
-  ascending through the contact listing path;
+- contacts export all active rows in `first_name`, ID order, independent of list pagination;
 - deals export active deals through the deal listing path;
 - activities export active activities through the activity listing path;
 - organizations export active organizations through the organization listing
@@ -621,7 +658,8 @@ matching existing records where safe.
 When enabled, duplicate matching uses the same active-record fields as
 preflight:
 
-- contacts match by case-insensitive email or trimmed phone;
+- contacts match by case-insensitive email or trimmed phone. An explicit
+  `contact_type` restricts matches to that type.
 - deals match active deals by exact title after trimming, case-insensitively;
 - organizations match by case-insensitive name, case-insensitive email, or
   trimmed phone.
@@ -639,9 +677,7 @@ not overwrite existing non-empty custom field values.
 Deal auto-merge is intentionally conservative. Existing deal titles are never
 overwritten. Imported `expected_close` and `notes` values fill only blank
 existing fields. Imported `value` fills only when the existing value is `0.0`
-and the imported value parses to a nonzero number. This value rule exists
-because the flat CSV/JSON row shape stores deal value as text and cannot
-distinguish a blank value from an explicit zero once it reaches the import row.
+and the imported value is positive. Blank amounts leave existing values alone.
 Imported `currency` and `stage` do not overwrite existing deal values, including
 the default `USD` and `Lead` values.
 
@@ -662,13 +698,18 @@ Imports return:
 Rows skipped during CSV or JSON parsing because the required field is blank are
 not included in the import result as row-level errors.
 
-Successful imported rows are written through normal `crm-core` create paths.
-Those paths record sync changelog entries and audit evidence. The import
-service also records an `import_row` audit entry for each successfully imported
-contact, deal, activity, organization, generic note, tag definition, or tag
-custom field definition, or tag link. Successful duplicate auto-merge rows are
-updated through normal update services and also receive an `import_row_merge`
-audit entry.
+Each row commits separately. Record changes, activity completion, custom
+values, sync entries and audit writes succeed or roll back together. The
+importer counts a row and keeps its undo information only after commit.
+The audit action is `import_row` for a new record or `import_row_merge`
+for a duplicate merge.
+
+After a partial import, correct and retry **only the failed rows**. The
+successful rows are already saved. The desktop refreshes lists after import
+and undo. A refresh error leaves the summary and any available undo action
+visible. Reload the workspace to see committed changes, including Pipeline
+totals, upcoming activities and pending reviews. Avoid repeating a successful
+import or undo when only the refresh failed.
 
 Desktop CSV, mapped CSV, JSON, and mapped JSON imports for contacts, deals,
 activities, organizations, generic notes, tag definitions, custom field
@@ -681,7 +722,9 @@ When the import summary includes an automatic pre-import backup path, the UI can
 restore that backup directly from the summary. The restore action validates the
 backup folder first, asks for explicit destructive confirmation, then calls the
 same local restore path used by Settings. If validation or restore fails, the
-summary remains visible with the failure message.
+summary keeps the failure message and the snapshot path. To retry, use
+Settings → Data → Choose Folder. A successful full restore retires the
+previous row undo action, even if refreshing the workspace fails.
 
 ## Row-Level Import Rollback
 
@@ -735,8 +778,13 @@ created tag link is not removed if the exact imported target link row is already
 gone, including when a user removed the link and later reapplied the same tag to
 the same parent.
 
-Rollback is conflict-safe. Before applying each row action, `crm-core` compares
-the current active row to the post-import state recorded in the rollback plan.
+When several imported rows change one record, undo checks their sequence
+and restores the state before the first change in one transaction. If the
+first row created the record, undo removes it when no later edits or new
+links conflict. Counts still refer to the affected input rows.
+
+Before applying a group, `crm-core` compares the current record to the last
+post-import snapshot, including recorded owner and contact lifecycle.
 If the row was edited, deleted, or otherwise no longer matches the expected
 post-import state, that row is skipped and reported as a row-level error. For
 contacts, deals, activities, and organizations, the post-import comparison

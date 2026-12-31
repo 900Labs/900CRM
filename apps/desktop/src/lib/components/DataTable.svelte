@@ -12,6 +12,7 @@
    */
 
   import { t } from '$lib/i18n';
+  import { keyedItems } from '$lib/utils/listKeys';
   import EmptyState from './EmptyState.svelte';
 
   // ── Types ──────────────────────────────────────────────────────────────────
@@ -22,6 +23,7 @@
     sortable?: boolean;
     width?: string;
     align?: 'start' | 'center' | 'end';
+    direction?: 'ltr' | 'rtl' | 'auto';
     render?: (row: T) => string;
     cell?: import('svelte').Snippet<[T]>;
   }
@@ -29,11 +31,14 @@
   // ── Props ──────────────────────────────────────────────────────────────────
 
   let {
+    label,
     columns,
     rows,
     loading = false,
-    sortKey = $bindable(''),
-    sortDir = $bindable<'asc' | 'desc'>('asc'),
+    keepRowsOnLoad = false,
+    sortKey,
+    sortDir = 'asc',
+    onsort,
     total = 0,
     page = 1,
     pageSize = 50,
@@ -46,11 +51,15 @@
     onnextpage,
     onprevpage,
   }: {
+    label?: string;
     columns: Column[];
     rows: unknown[];
     loading?: boolean;
+    /** Keep an existing page in place but inert while filtering. */
+    keepRowsOnLoad?: boolean;
     sortKey?: string;
     sortDir?: 'asc' | 'desc';
+    onsort?: (key: string, dir: 'asc' | 'desc') => void;
     total?: number;
     page?: number;
     pageSize?: number;
@@ -71,18 +80,10 @@
   const hasPrev    = $derived(page > 1);
   const startItem  = $derived((page - 1) * pageSize + 1);
   const endItem    = $derived(Math.min(page * pageSize, total));
+  const keyedRows  = $derived(keyedItems(rows));
+  const refreshing = $derived(loading && keepRowsOnLoad && rows.length > 0);
 
   // ── Helpers ────────────────────────────────────────────────────────────────
-
-  function handleSort(col: Column) {
-    if (!col.sortable) return;
-    if (sortKey === col.key) {
-      sortDir = sortDir === 'asc' ? 'desc' : 'asc';
-    } else {
-      sortKey = col.key;
-      sortDir = 'asc';
-    }
-  }
 
   function getCellValue(row: unknown, col: Column): string {
     if (col.render) return col.render(row);
@@ -94,21 +95,24 @@
 <div class="data-table-wrap">
   <!-- Table -->
   <div class="data-table-scroll">
-    <table class="data-table" aria-label="data table">
+    <table class="data-table" aria-label={label} aria-busy={loading}>
       <thead>
         <tr>
           {#each columns as col (col.key)}
             <th
               style={col.width ? `width: ${col.width}` : undefined}
-              class:sortable={col.sortable}
+              class:sortable={col.sortable && onsort}
               class:sort-active={sortKey === col.key}
               style:text-align={col.align ?? 'start'}
-              onclick={() => handleSort(col)}
               aria-sort={sortKey === col.key ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined}
             >
-              <span class="th-inner">
-                {col.label}
-                {#if col.sortable}
+              {#if col.sortable && onsort}
+                <button
+                  type="button"
+                  class="th-inner"
+                  onclick={() => onsort?.(col.key, sortKey === col.key && sortDir === 'asc' ? 'desc' : 'asc')}
+                >
+                  {col.label}
                   <span class="sort-icon" aria-hidden="true">
                     {#if sortKey === col.key}
                       {sortDir === 'asc' ? '↑' : '↓'}
@@ -118,15 +122,17 @@
                       </svg>
                     {/if}
                   </span>
-                {/if}
-              </span>
+                </button>
+              {:else}
+                {col.label}
+              {/if}
             </th>
           {/each}
         </tr>
       </thead>
 
-      <tbody>
-        {#if loading}
+      <tbody inert={refreshing}>
+        {#if loading && !refreshing}
           {#each Array(6) as _, i (i)}
             <tr class="skeleton-row">
               {#each columns as col (col.key)}
@@ -149,11 +155,17 @@
             </td>
           </tr>
         {:else}
-          {#each rows as row}
+          {#each keyedRows as { item: row, key } (key)}
             <tr
               class:clickable={!!onrowclick}
-              onclick={() => onrowclick?.(row)}
-              onkeydown={(e) => { if (e.key === 'Enter') onrowclick?.(row); }}
+              onclick={() => { if (!loading) onrowclick?.(row); }}
+              onkeydown={(e) => {
+                if (!onrowclick || loading || e.currentTarget !== e.target) return;
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onrowclick(row);
+                }
+              }}
               tabindex={onrowclick ? 0 : undefined}
               role={onrowclick ? 'button' : undefined}
             >
@@ -162,7 +174,7 @@
                   {#if col.cell}
                     {@render col.cell(row)}
                   {:else}
-                    {getCellValue(row, col)}
+                    <bdi dir={col.direction ?? "auto"}>{getCellValue(row, col)}</bdi>
                   {/if}
                 </td>
               {/each}
@@ -176,7 +188,7 @@
   <!-- Pagination -->
   {#if totalPages > 1 || total > 0}
     <div class="pagination">
-      <span class="pagination-info">
+      <span class="pagination-info" dir="ltr">
         {#if total > 0}
           {startItem}–{endItem} / {total}
         {/if}
@@ -185,30 +197,32 @@
       <div class="pagination-controls">
         <button
           class="btn btn-ghost btn-sm"
-          onclick={onprevpage}
+          onclick={loading ? undefined : onprevpage}
           disabled={!hasPrev}
+          aria-disabled={loading || !hasPrev}
           aria-label={t('common.previous')}
           type="button"
         >
-          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <svg class="direction-chevron" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
             <path d="M9 11L5 7l4-4"/>
           </svg>
           {t('common.previous')}
         </button>
 
-        <span class="pagination-page">
+        <span class="pagination-page" dir="ltr">
           {page} / {totalPages}
         </span>
 
         <button
           class="btn btn-ghost btn-sm"
-          onclick={onnextpage}
+          onclick={loading ? undefined : onnextpage}
           disabled={!hasNext}
+          aria-disabled={loading || !hasNext}
           aria-label={t('common.next')}
           type="button"
         >
           {t('common.next')}
-          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <svg class="direction-chevron" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
             <path d="M5 3l4 4-4 4"/>
           </svg>
         </button>
@@ -230,8 +244,12 @@
     overflow: auto;
   }
 
+  .data-table th {
+    cursor: default;
+  }
+
   th.sortable {
-    cursor: pointer;
+    padding: 0;
   }
 
   th.sort-active {
@@ -239,7 +257,12 @@
   }
 
   .th-inner {
-    display: inline-flex;
+    display: flex;
+    width: 100%;
+    padding: var(--space-2) var(--space-3);
+    font-weight: inherit;
+    letter-spacing: inherit;
+    text-transform: inherit;
     align-items: center;
     gap: var(--space-2);
   }
@@ -249,6 +272,7 @@
     font-size: var(--text-xs);
   }
 
+  .th-inner:focus-visible,
   .data-table tbody tr.clickable:focus {
     outline: 2px solid var(--border-focus);
     outline-offset: -2px;
@@ -256,6 +280,10 @@
 
   .skeleton-row td {
     padding: var(--space-4);
+  }
+
+  .data-table tbody[inert] {
+    opacity: 0.6;
   }
 
   .table-skeleton-cell {

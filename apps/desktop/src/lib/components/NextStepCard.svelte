@@ -150,18 +150,18 @@
   }
 
   .next-step-danger {
-    border-color: #f0b8b2;
-    background-color: #fff0f0;
+    border-color: var(--health-danger-border);
+    background-color: var(--health-danger-bg);
   }
 
   .next-step-warning {
-    border-color: #f4d1a1;
-    background-color: #fef3e2;
+    border-color: var(--health-warning-border);
+    background-color: var(--health-warning-bg);
   }
 
   .next-step-success {
-    border-color: #bfe4cc;
-    background-color: #e8f5ec;
+    border-color: var(--health-success-border);
+    background-color: var(--health-success-bg);
   }
 
   @media (max-width: 640px) {

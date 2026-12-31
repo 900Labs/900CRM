@@ -8,7 +8,7 @@ vi.mock('@tauri-apps/api/core', () => ({
   invoke: invokeMock,
 }));
 
-import { createEntityLink, listEntityLinks } from './links';
+import { createEntityLink, listEntityLinks, openLocalBookmark, pickLocalBookmark } from './links';
 
 const backendLink = {
   id: 'link-1',
@@ -50,6 +50,19 @@ describe('entity links API', () => {
       expect.objectContaining({ id: 'link-1', title: 'Quote sheet' }),
     ]);
     expect(invokeMock).toHaveBeenLastCalledWith('list_entity_links', {
+      entity_type: 'contact',
+      entity_id: 'contact-1',
+    });
+  });
+
+  it('picks a local bookmark and opens it by its stored record identifiers', async () => {
+    invokeMock.mockResolvedValueOnce('/mock/quote.pdf');
+    await expect(pickLocalBookmark()).resolves.toBe('/mock/quote.pdf');
+    expect(invokeMock).toHaveBeenLastCalledWith('pick_local_bookmark');
+
+    await openLocalBookmark({ id: 'link-1', entityType: 'contact', entityId: 'contact-1' });
+    expect(invokeMock).toHaveBeenLastCalledWith('open_local_bookmark', {
+      link_id: 'link-1',
       entity_type: 'contact',
       entity_id: 'contact-1',
     });

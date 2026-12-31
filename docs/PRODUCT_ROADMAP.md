@@ -1,15 +1,43 @@
 # Product Roadmap
 
-Status: source-only `0.9.0`. Not a daily sales CRM yet.
+Feature development is frozen after Slice 8 for the [unsigned 0.10.0 Windows and Linux candidate](ACCEPTANCE.md#unsigned-0100-candidate).
+The remaining work covers defects, verification and release documentation.
 Companion to the release/signing checklist in [ROADMAP.md](ROADMAP.md). This file does not replace that checklist.
 
-Workstreams own the work. Names below are lanes, not people.
+[PR #181](https://github.com/900Labs/900CRM/pull/181) added the Ubuntu 22.04 build container,
+bounded lists, keyboard navigation, quick activity logs and optional due times.
+The criteria below include implementation and testing on the target machines.
+[Release Readiness](RELEASE.md) distinguishes new source builds from the older draft packages.
 
 ---
 
+## Stabilization 1
+
+The source now includes [import and undo changes](IMPORT_EXPORT.md),
+[backup recovery](BACKUP_RESTORE.md) and [migration safeguards](DATA_MODEL.md).
+Before release, check upgrade and restore on the target systems and inspect the
+desktop in light, dark and Arabic layouts. Browser smoke tests use simulated IPC.
+
+## Stabilization 2
+
+The source now loads successive deal and activity pages. Saved views retain
+owner filters and all desktop activity types. Dashboard and Reports use local
+calendar days. Timed reminders cover the whole reminder window. The
+[browser checks](../e2e/stabilization.smoke.spec.ts) exercise deal 501,
+a daylight saving change, quick-add reset and backup recovery messages.
+
+[Schema 16](DATA_MODEL.md) removes legacy mail passwords from local settings
+and history. The [file workflow](IMPORT_EXPORT.md) uses native selections and
+protects spreadsheet text. [Release checks](RELEASE.md) cover version agreement
+and the flat package names used for downloads.
+
+Native dialogs, notifications, upgrades and installers still need checks on
+the target systems. Pipeline, Dashboard and Reports still collect full lists
+for some calculations. Contacts and Leads now scope follow-ups to visible rows.
+
 ## 1. Position
 
-900CRM is a local-first desktop CRM for shops, clinics, schools, and field sellers who cannot assume internet, a server, or a SaaS seat. The architecture is the right bet: Tauri, local SQLite, no account, no telemetry, Apache-2.0. Version `0.9.0` is source-evaluable. It is not yet a CRM people use every day. Stay offline-first. Do not chase Twenty’s cloud stack or SuiteCRM’s module zoo. Apache-2.0 is a trust advantage. Keep it. Signed downloadable installers, including the Apple Developer ID blocker, stay in [ROADMAP.md](ROADMAP.md) and issue #134. This roadmap is everything else: better daily work, faster lists, a lower machine floor, and an honest communication surface.
+900CRM is a local-first desktop CRM for shops, clinics, schools, and field sellers who cannot assume internet, a server, or a SaaS seat. The architecture is the right bet: Tauri, local SQLite, no account, no telemetry, Apache-2.0. Version `0.10.0` is available for source evaluation. It is not yet a CRM people use every day. Stay offline-first. Do not chase Twenty’s cloud stack or SuiteCRM’s module zoo. Apache-2.0 is a trust advantage. Keep it. The [release checklist](ROADMAP.md) covers Windows and Linux for 1.0. Apple Developer ID and notarization belong to the later macOS release. This roadmap is everything else: better daily work, faster lists, a lower machine floor, and an honest communication surface.
 
 ---
 
@@ -21,7 +49,7 @@ Hard constraint. If a change needs more than this, it does not ship as the defau
 |---|---|---|
 | Windows | Windows 10 1803, 4 GB RAM, HDD, WebView2 Evergreen | Do not promise Windows 7. |
 | macOS | macOS 11, Intel and ARM | macOS 10.15 only if someone tests it and files evidence. |
-| Linux | Runtime: Ubuntu 22.04 and Debian 12. ABI: glibc 2.35, webkit2gtk-4.1, 4 GB RAM, HDD | Link against an Ubuntu 22.04 userspace. Debian 12 is glibc 2.36: supported runtime, not the build image. Current artifacts target Ubuntu 24.04 / glibc 2.39 and fail the floor. Do not raise the runtime floor because hosted `ubuntu-22.04` runners are retiring. |
+| Linux | Runtime: Ubuntu 22.04 and Debian 12. ABI: glibc 2.35, webkit2gtk-4.1, 4 GB RAM, HDD | Link against an Ubuntu 22.04 userspace. Debian 12 is glibc 2.36: supported runtime, not the build image. The older draft packages require glibc 2.39. Do not raise the runtime floor because hosted `ubuntu-22.04` runners are retiring. |
 | Form factor | Native desktop (Tauri) | No Internet Explorer. No PWA as the main app. |
 
 Stay on Tauri. Do not move the shell to Electron. No WebGPU. No heavy chart kits. `prefers-reduced-motion` already exists. Keep it.
@@ -36,12 +64,12 @@ Must land before anyone calls this 1.0 as a CRM people use. Signing is the exter
 
 | Item | Workstream | Why | Done means |
 |---|---|---|---|
-| Signed downloadable installers | Release | Source-only is not a product for the target user. | Windows and Linux installers exist on a GitHub Release. macOS follows the existing signing track in [ROADMAP.md](ROADMAP.md). This file does not expand that work. |
-| Linux build floor | Compat | Current glibc 2.39 / Ubuntu 24.04 artifacts do not run on the machines we claim to serve. | Release Linux binaries are linked against Ubuntu 22.04 / glibc 2.35 / webkit2gtk-4.1, even if the GitHub job runs on a newer hosted runner. A `.deb` and AppImage install and launch on Ubuntu 22.04 and Debian 12. Do not raise the runtime floor when hosted `ubuntu-22.04` goes away. |
-| Command palette and keyboard | Keyboard | Daily CRM work is keyboard-first in Pipedrive-class tools. No new backend is required. | `Cmd/Ctrl+K` opens a palette that jumps to routes and recent records. `/` focuses search. `1`–`7` switch the main nav. `?` opens a shortcut sheet. |
-| Bounded pipeline load | Pipeline | `list_deals` with no limit, plus `Pipeline.svelte` calling `listDeals()` unbounded, stalls on HDD with thousands of deals. `list_deals_windowed` already exists in core. | Pipeline uses a windowed IPC path. Cards virtualize. Opening the board with a large local dataset stays usable on the support floor. |
-| Honest communication UX | Communication | People log calls, visits, WhatsApp, and SMS. The email pane is a TCP probe. Pretending IMAP exists trains distrust. | Activity types cover call, visit, WhatsApp, and SMS as log entries. Timeline is history of what happened. Settings email copy says probe, not mailbox. The email pane looks like a probe. |
-| Due times on activities | Communication | Today `due_date` is a date string. Field days run on the clock, not the calendar day. | An activity can store and show a due time. Reminders and Today/Overdue buckets honor that time. Week and month grids show it. |
+| Signed downloadable installers | Release | Source-only is not a product for the target user. | Windows and Linux installers exist on a GitHub Release. macOS follows later on its own [signing track](ROADMAP.md). |
+| Linux build floor | Compat | The draft needs glibc 2.39. New builds use the Ubuntu 22.04 container. | Release Linux binaries are linked against Ubuntu 22.04 / glibc 2.35 / webkit2gtk-4.1, even if the GitHub job runs on a newer hosted runner. A `.deb` and AppImage install and launch on Ubuntu 22.04 and Debian 12. Do not raise the runtime floor when hosted `ubuntu-22.04` goes away. |
+| Command palette and keyboard | Keyboard | Daily CRM work is keyboard-first in Pipedrive-class tools. No new backend is required. | `Cmd/Ctrl+K` opens a palette for routes and record search. `/` focuses search. `1`–`7` switch the main nav. `?` opens a shortcut sheet. |
+| Bounded pipeline load | Pipeline | The board virtualizes cards and requests all pages of deals. Measure time and memory on older hardware. | Pipeline uses a windowed IPC path. Cards virtualize. Opening the board with a large local dataset stays usable on the support floor. |
+| Honest communication UX | Communication | Keep local activity history separate from sending a message. | A TCP test checks reachability. IMAP reads headers on request. SMTP requires review and confirmation. |
+| Due times on activities | Communication | The editor now stores dates and optional times. Check timed entries across local midnight and in calendar views. | An activity can store and show a due time. Reminders and Today/Overdue buckets honor that time. Week and month grids show it. |
 
 ### Next (P1)
 
@@ -49,25 +77,25 @@ After P0, this is what makes a seller stay.
 
 | Item | Workstream | Why | Done means |
 |---|---|---|---|
-| Stage history and real conversion | Reports | Reports today compare current-stage counts. That is not conversion. | Stage moves write history. Reports show true stage-to-stage conversion. Labels stop calling snapshot ratios a funnel. |
-| Inbox-shaped Activities | Communication | Field days need one home: what is due, what just happened, what is next. | Activities is the day view. Pipeline can sort by next activity. Completing work does not require hunting three screens. |
-| Five local automation rules | Automation | Users already get a stage-move follow-up prompt and an attention queue. They need saved rules, not a BPM canvas. | Five local rules ship: stale-deal remind, won next step, import-review duplicates, plus two more of the same size. Each rule drafts. Nothing writes until the user confirms. No visual workflow builder. |
+| Stage history and real conversion | Reports | Current stage counts cannot tell us how a deal reached a stage. | Reports separate recorded direct moves from current distribution and omit rates with no observations. |
+| Activities Day | Communication | Field days need a single place for due work and recent activity. | Day opens on launch and Pipeline offers next activity ordering. |
+| Five local follow-up rules | Automation | Sellers need to choose which follow-ups deserve attention. | Rules suggest tasks for inactive or won deals, possible import duplicates, leads and closing dates. Each task requires confirmation. |
 | Offline quotes PDF | Quotes | Small businesses close with a paper or PDF quote. They do not need ERP. | A deal can hold line items, tax, and a printable local PDF. Stop before invoices, stock, or accounting. |
-| WhatsApp contact field | Communication | Contacts already have an unused `whatsapp` column. P0 adds the WhatsApp log type; this item only surfaces that field. | Contact records show and save the existing WhatsApp column. Channel polish stays on that field. Logging stays the P0 activity type. No cloud API. No session takeover. |
-| Lock and encrypted backup | Privacy | The SQLite file is plaintext on disk. | Optional SQLCipher for encryption at rest, plus an optional OS-keychain lock. A keychain lock is not a substitute for encryption at rest. Optional encrypted backup. Default path stays simple for first-run users. |
+| WhatsApp contact field | Communication | Contacts have an unused `whatsapp` column. Local WhatsApp activity logs already exist. | Contact records show and save the existing WhatsApp column. Channel polish stays on that field. Logging stays the P0 activity type. No cloud API. No session takeover. |
+| Lock and encrypted backup | Privacy | A plain local file can expose the whole workspace. | Optional SQLCipher protects the database. A separate OS-keychain app lock controls desktop access. Backups inherit workspace protection or use their own passphrase. |
 | Native-speaker translation | i18n | Ten locales have key parity. Non-English strings are machine-assisted. Look/RTL is layout; this item is native-speaker review. | Native speakers review the shipped locales. |
 | USB / folder merge sync | Sync | Changelog foundations exist. `trigger_sync` still reports `not_implemented`. A sync server is the wrong first transport. | Two copies of the DB can merge via a USB drive or shared folder. Conflicts are visible and resolvable. No hosted sync service. |
 
 ### Later (P2)
 
-Do these after the product is usable offline on the support floor.
+See [Slice 8](#slice-8-repeating-work-communication-and-pocket) for source status and the remaining acceptance checks.
 
 | Item | Workstream | Why | Done means |
 |---|---|---|---|
-| Recurrence, CalDAV, real IMAP/SMTP | Communication | Due times and honest logging come first. Recurrence and real mail are a different product surface. | Recurring activities exist. Optional CalDAV. Optional user-configured IMAP/SMTP. Still no shared inbox and no mass mail. |
+| Recurrence, CalDAV, real IMAP/SMTP | Communication | Keep local logging independent from optional provider actions. | Users can create finite repeats, publish one CalDAV event, read IMAP headers and send one reviewed message. |
 | Multi-user | Sync | One machine, one seller is the 1.0 shape. Owner filter already exists. | PIN or local lock plus the existing owner filter. Shared cloud accounts stay out. |
 | Plugins, custom objects, webhooks | Extensibility | Custom fields already exist. Custom objects are a platform, not a CRM. | Plugins and webhooks only if a real user need cannot be met in-app. Custom objects stay later or never. |
-| Mobile companion subset | Mobile | The desktop app is the product. A phone companion is a subset, not a rewrite. | Read and log a small set of activities/contacts against a local or merged store. Not a PWA replacement. |
+| Mobile companion subset | Mobile | The desktop app is the product. A phone companion is a subset, not a rewrite. | Carry selected contacts and open work offline. Return completed interactions for review in the source workspace. |
 | Signed user-initiated updater | Release | The signed updater channel is owned by [ROADMAP.md](ROADMAP.md). This file does not invent that work. | [ROADMAP.md](ROADMAP.md) owns secrets, the signed channel, and user-initiated Check for updates. Silent auto-update can stay later. |
 | MCP writes stay draft-gated | Extensibility | Optional local stdio MCP can draft an activity. Direct writes are a trust break. | Reads stay reviewed. Writes stay pending-action drafts. No network MCP server. |
 
@@ -85,15 +113,15 @@ User ask: better looking, faster, more optimized, usable on older machines. This
 - Keep the teal, system-font language. No heavy UI kit.
 - Replace provisional icons in the shell.
 - Dark theme contrast pass on cards, badges, and muted text.
-- Add a skip-link and a shortcut sheet on `?`.
+- Check the skip link and the `?` shortcut sheet on each platform.
 - Split monolithic route files over time (`Pipeline.svelte`, `Activities`, Settings). Do this while touching those files. Do not open a rewrite sprint for its own sake.
 
 ### Fast (Performance)
 
-- Virtualize pipeline, contact, and activity lists.
-- Cap IPC payloads. Do not pull every deal and every activity to render a board.
-- Put Pipeline on `list_deals_windowed` (or the existing `list_deals` limit/offset path used as a real window). Today `listDeals()` with no page size still asks for the full set.
-- Activities is also unbounded today (`listActivities` with no page size). Use the existing `list_activities_windowed` path, not only Pipeline.
+- Pipeline virtualizes cards and pages through `list_deals_windowed` in batches of up to 500.
+- Activities uses 200 records per request by default and continues past the first page.
+- Test filtering and access beyond each first page, and measure large lists on the target hardware.
+- Check whether Contacts and Activities need the same rendering approach as Pipeline.
 - Stay on Tauri. Do not adopt Electron.
 - No WebGPU. No heavy chart libraries. Reports stay simple tables and light SVG.
 - Keep `prefers-reduced-motion`.
@@ -136,10 +164,24 @@ No staffed calendar. These are maintainer-sized slices. One person can run a sli
 
 **Workstreams:** Compat, Pipeline, Performance.
 
-1. Link Linux release binaries against Ubuntu 22.04 / glibc 2.35 / webkit2gtk-4.1 (container or sysroot). Keep the GitHub job on a current hosted runner. Do not build on Debian 12. Do not raise the runtime floor to 24.04 when hosted `ubuntu-22.04` is retired.
+The board now measures card heights and groups related activities once per
+load. The [large Pipeline checks](PIPELINE_LOAD.md) cover the page boundary,
+filtered totals and access to the first and last cards. The manual
+[Linux workflow](RELEASE.md) exercises the installed Debian package and
+the extracted AppImage on both distributions.
+
+The [current builds](ACCEPTANCE.md#test-packages) opened Day in all four
+emulated Linux cases. The unextracted AppImage also mounted through FUSE
+in separate Ubuntu and Debian guests.
+The installed app on each distribution displayed 501 deals worth USD 125,751,
+100 filtered deals worth USD 5,050 and the oldest deal worth USD 1.
+**The exit check remains open** for physical desktops, including normal
+AppImage mounting and performance on mechanical storage.
+
+1. Build new Linux candidates in the Ubuntu 22.04 container.
 2. Prove a `.deb` and AppImage install and launch on Ubuntu 22.04 and Debian 12.
-3. Stop unbounded pipeline loads. Use `list_deals_windowed` / limit+offset from the board.
-4. Virtualize the kanban columns.
+3. Repeat the 501-deal filtering and totals checks on target machines and measure first load.
+4. Measure scrolling in virtualized kanban columns on an HDD machine.
 
 **Exit:** a clinic Linux box and a Windows 10 HDD box can open a large pipeline without a stall.
 
@@ -147,9 +189,19 @@ No staffed calendar. These are maintainer-sized slices. One person can run a sli
 
 **Workstream:** Keyboard, plus a thin Visual pass.
 
-1. Command palette (`Cmd/Ctrl+K`).
-2. `/` focuses search. `1`–`7` switch nav.
-3. Shortcut sheet (`?`) and skip-link.
+**Verified in the desktop frontend.** All seven workspaces were reachable
+by keyboard in Chromium and WebKit. The [keyboard tests](../e2e/keyboard.smoke.spec.ts)
+use simulated desktop calls. They check focus, routes, record selection,
+text entry and whether an open form stays in place. See the
+[keyboard guide](../README.md#search-and-keyboard-shortcuts) for the key map.
+
+Repeat these checks on packaged desktops to confirm that the operating
+system and WebView deliver the same keystrokes.
+
+1. Open a workspace, press `Tab` then `Enter` and confirm focus skips the sidebar without changing pages.
+2. Use `1` through `7` to visit every workspace. Press `/` and type a number. The page should stay put.
+3. Press `Escape`, then `?`. Tab should stay in the shortcut sheet. Open the palette with `Ctrl+K` or `Cmd+K` and choose a page with the arrow keys and `Enter`.
+4. Find a test contact by name in both searches and open it with the keyboard. Dismiss a dialog and confirm focus returns to its opener.
 
 **Exit:** a seller can move between Dashboard, Leads, Contacts, Organizations, Pipeline, Activities, and Reports without the mouse.
 
@@ -157,12 +209,16 @@ No staffed calendar. These are maintainer-sized slices. One person can run a sli
 
 **Workstream:** Communication.
 
-1. Add visit, WhatsApp, and SMS as log types. Keep task, call, meeting.
-2. Store due time. Teach reminders and buckets to use it.
-3. One-tap “log what just happened” from the record and from Activities.
-4. Timeline is history. Email settings stay a TCP probe. The email pane looks like a probe.
+1. Check visits, WhatsApp and SMS alongside tasks, calls and meetings.
+2. Check native timed reminders across midnight and verify date-only entries stay on their local day.
+3. Verify that quick logs from a record and from Activities appear in the intended history.
+4. Keep the email settings clear about the limits of the TCP connection test.
 
 **Exit:** a field user can log a 3pm visit and a WhatsApp ping, then see both on the timeline. Nobody is told they have mail.
+
+**Source verification, 2026-12-14.** The [history workflow](../e2e/activity-history.smoke.spec.ts) completes a 3 pm visit and logs a WhatsApp exchange on the same contact. It checks both entries after reopening the record. The [day and settings checks](../e2e/honest-day.smoke.spec.ts) cover midnight and the TCP test with simulated desktop calls.
+
+The [database tests](../crates/crm-core/tests/activity_history.rs) verify that a failed save leaves no partial log. A macOS run used a test clock, real desktop commands and SQLite to check [timed reminders](../crates/crm-core/tests/activity_reminders.rs) across midnight. It captured notifications in memory. Visible system banners still need a device check.
 
 ### Slice 4. Look while P0 closes (parallel)
 
@@ -175,6 +231,10 @@ No staffed calendar. These are maintainer-sized slices. One person can run a sli
 
 **Exit:** Arabic primary routes are usable. The window looks like a shipped 900 Labs app, still teal and system fonts.
 
+**Source verification, 2026-12-14.** The [visual workflows](../e2e/visuals.smoke.spec.ts) cover the shared icon, theme contrast and all seven Arabic workspaces at the minimum desktop size of 800 × 520. Chromium and WebKit checks include keyboard navigation between stages and calendar views, plus focus after closing a follow-up editor.
+
+A hidden macOS Tauri window loaded the bundled icon and exercised Arabic navigation with a synthetic SQLite workspace. Native-speaker review of the translations remains open under [#138](https://github.com/900Labs/900CRM/issues/138). Installer checks belong to Slice 5.
+
 ### Slice 5. Call it 1.0 only after this gate
 
 **Workstream:** Release.
@@ -185,15 +245,28 @@ No staffed calendar. These are maintainer-sized slices. One person can run a sli
 
 **Exit:** a non-technical user can install from a GitHub Release on the support floor.
 
+**Source progress, 2026-12-14.** Windows and Linux are the two 1.0 platforms.
+The [manual workflow](../.github/workflows/release.yml) can request Windows
+publisher signing, detached signatures for all four installers and a verified
+update feed. Signed builds offer separate check, download and install steps
+in Settings. A local rehearsal verified all 15 assets with a temporary key,
+two Linux packages and two Windows test files. The [release gate](SIGNED_RELEASES.md)
+remains open until production signatures, native installations, recovery and
+a published upgrade are verified.
+
 ### Slice 6. Seller depth (P1)
 
 **Workstreams:** Reports, Communication, Automation.
 
-1. Persist stage history. Replace snapshot “funnel” copy with real conversion.
-2. Make Activities the field-day home. Sort pipeline by next activity.
-3. Ship five local draft-gated rules (stale deal, won next step, import duplicates, two more of the same size).
+1. Record direct stage changes and report observed conversion rates.
+2. Open Activities on Day and offer Pipeline ordering by next activity.
+3. Save five optional rules and require confirmation for every suggested task.
 
-**Exit:** Reports tell the truth. The day starts on Activities. Rules nag, they do not write.
+**Source progress, 2026-12-14.** [Daily work in 900CRM](SELLER_WORKFLOWS.md)
+covers the Day view, ordering and task review. [Schema 17](DATA_MODEL.md#deal-stage-history)
+records current stages on upgrade and future moves as they happen. Reports
+and CSV distinguish an unobserved rate from zero conversions. Native testing
+on the Windows and Linux support floor remains open.
 
 ### Slice 7. Close the loop, still local (P1)
 
@@ -206,11 +279,113 @@ No staffed calendar. These are maintainer-sized slices. One person can run a sli
 
 **Exit:** a user can quote, lock the file, and carry a merge folder on a USB stick.
 
-### Slice 8. Later, only if P0/P1 held
+**Source progress, 2026-12-14.** [Deal quotes](SELLER_WORKFLOWS.md#prepare-a-quote)
+support line items, tax and local printing. Schema 18 stores one editable
+quote per deal. [Workspace encryption and app lock](WORKSPACE_PROTECTION.md)
+are independent choices. [Backup restore](BACKUP_RESTORE.md) preserves the
+destination's protection. [Manual merge](FOLDER_MERGE.md) compares supported
+records in a readable transfer file, asks about every conflict and keeps
+each device's deletions local.
 
-**Workstreams:** Communication, Sync, Extensibility, Mobile, Release.
+The [review sheet](LOCALIZATION.md) checks all ten dictionaries. Native-speaker
+review remains open. Before closing this slice, verify system print and PDF
+output, app lock and recovery, and a physical USB round trip on Windows and
+Linux. The earlier release gate still applies.
 
-Recurrence and CalDAV. Real IMAP/SMTP. PIN + owner filter. Signed user-initiated updater if not already in Slice 5. Mobile companion subset. Plugins or webhooks only on a proven need. MCP writes stay draft-gated.
+### Stabilization 3
+
+Source 0.10.0 keeps schema 18. Contact merges preserve bookmark identities.
+Contact edits update the affected search entry. Monthly dashboard totals follow
+the local calendar. The desktop checks document selections, limits repeated app
+code attempts and clears reminder history when the workspace changes.
+Review the [upgrade notes](WORKSPACE_PROTECTION.md) and repeat [acceptance](ACCEPTANCE.md)
+on newly built packages before advancing.
+
+### Consolidated acceptance before Slice 8
+
+**Platform progress, 2026-12-21.** Both unsigned 0.10.0
+[Windows installers](ACCEPTANCE.md#hosted-windows-acceptance) ran on
+Windows Server 2025. The installed app exercised the 501-deal board,
+keyboard navigation, workspace protection and recovery. The
+[Linux runtime matrix](ACCEPTANCE.md#unsigned-packages-on-2026-12-21)
+passed under emulation, including task persistence, removal and
+both extracted AppImage version changes. Two offline guests launched
+the unchanged AppImage through FUSE. Before release, verify Windows 10,
+the original draft upgrade, the
+[Debian startup and exit checks](ACCEPTANCE.md#debian-12-observations-to-reproduce)
+and [physical device and language review](ACCEPTANCE.md#still-needed).
+
+### Low-resource sprint before Slice 8
+
+The [performance checks](LOW_RESOURCE.md) run in development and release
+preflight. Contacts and Leads fetch health and follow-up data for visible
+rows. Duplicate review keeps 50 matches on screen at a time. Day reads one
+schedule, then requests details, links and labels for up to 15 visible
+tasks. Opening **Log to** loads the full choices on demand. List and
+Calendar release their full activity data on exit. Dashboard groups
+activities once before checking deals and leads for pending work.
+
+Keep the large SQLite fixtures and the 4× and 6× browser profiles in CI.
+Review startup, retained JavaScript memory and both typed and whole-query
+filter warnings against the preceding build. Repeat the installed
+Linux check under constrained memory and disk access for candidate builds.
+
+The [native Linux comparison](ACCEPTANCE.md#native-linux-memory-profiling-on-2026-12-27)
+traced the main app and WebKit through navigation, folder selection and
+backup recovery. The revised 0.10.0 package peaked at 361.5 and 355.4 MB
+in two completed 4 GB Debian guest runs. Both preserved the edit made
+after backup when restore was canceled. An additional attempt timed out
+with contact details still loading. Translated Debian and Ubuntu desktops
+still exceeded 500 MB.
+
+The [responsiveness and accessibility pass](ACCEPTANCE.md#responsiveness-and-accessibility-on-2026-12-27)
+verified complete contact details, keyboard navigation and return focus
+after canceling a restore. On the translated Debian desktop the warm
+medians were 3.931 s for Day and 280 ms for Pipeline search. Contacts
+took 606 ms for the full query, up from 541 ms.
+
+The [Contacts investigation](ACCEPTANCE.md#contacts-search-on-2026-12-27)
+traced delays between keystrokes to the table card's blurred shadow.
+Removing it reduced the full-query median from 577 to 234 ms across
+matched trials of the previous and current Debian installers. The
+regular browser suite now times the whole query and its last key.
+
+The [final low-resource review](ACCEPTANCE.md#final-low-resource-review-on-2026-12-27)
+added checks for the Contacts and Leads table style, a visible result
+after rapid Pipeline typing, and the app and both required WebKit processes
+at each memory checkpoint. On Debian the median peak was 313.2 MB on ARM64
+and 564.8 MB under x86 translation. Pipeline search took 152 and 333 ms
+respectively after letting the board settle.
+
+The [disk-limited guest](ACCEPTANCE.md#disk-limited-guest-recheck)
+peaked at 337.5 MB and missed all five timing goals. Even with
+[accessibility checks delayed](ACCEPTANCE.md#screen-response-under-disk-limits),
+the guest took 1.235 s to show a filtered contact at the median.
+Keep the 300 ms goal and record physical device results separately.
+The Linux readers generated the restore cancellation on `7fc74f80`.
+Verify audible output and entry focus on a physical desktop. Ubuntu
+22.04 still omitted the link roles in the generated sidebar speech.
+[Physical Windows and Linux checks](PIPELINE_LOAD.md) and
+[native speaker review](LOCALIZATION.md) remain open.
+
+### Slice 8. Repeating work, communication and Pocket
+
+**Source scope, 2026-12-27.** [The workflow guide](SLICE_8.md) covers
+daily, weekly and monthly schedules, one-way CalDAV publication, recent IMAP
+headers, a reviewed SMTP message and a small offline phone companion.
+Pocket returns completed interactions to the original workspace for review.
+
+The existing local lock and owner filter cover a shared device. Owner labels
+do not restrict access to individual rows. The [signed updater](ROADMAP.md)
+remains user-initiated and requires a configured signed release. MCP activity
+writes still require approval of a pending draft. Plugins and webhooks need
+a specific unmet use case.
+
+**Release checks.** Physical device acceptance moves to the
+[release checklist](ROADMAP.md#blockers-for-10). Keep running the automated
+[low-resource checks](LOW_RESOURCE.md) during development. Recheck [Pipeline search](ACCEPTANCE.md#unsigned-0100-candidate),
+provider compatibility and the [phone round trip](ACCEPTANCE.md#slice-8-checks)
+on the release candidate.
 
 ---
 

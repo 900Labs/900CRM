@@ -5,19 +5,24 @@
    * Three panes:
    *   Appearance — language, currency, theme, date format, reminders, about
    *   Data — import/export and local backup/restore
-   *   Integrations — sync honesty, optional email probe, external clients
+   *   Integrations — optional mail, calendar publishing and external clients
    *
    * Each setting auto-saves via settingsStore.updateSetting().
    * No separate Save button needed — changes apply immediately.
    */
 
-  import { t, type TranslationKeys } from '$lib/i18n';
+  import { tick } from 'svelte';
+  import { availableLocales, getLocale, isRtl, t, type TranslationKeys } from '$lib/i18n';
+  import BrandMark from '$lib/components/BrandMark.svelte';
+  import SignedUpdates from '$lib/components/SignedUpdates.svelte';
   import { settingsStore } from '$lib/stores/settings';
-  import { availableLocales } from '$lib/i18n';
+  import { pickLocalFile } from '$lib/api/localFile';
+  import { confirmAction } from '$lib/utils/confirmAction';
   import { uiStore } from '$lib/stores/ui';
   import type { AppSettings } from '$lib/api/settings';
   import {
     createLocalBackup,
+    isBackupPassphraseError,
     restoreLocalBackupToAppData,
     validateLocalBackup,
     type LocalBackupValidation,
@@ -31,15 +36,26 @@
     type ExternalClient,
   } from '$lib/api/externalClients';
   import { testEmailServerConnection } from '$lib/api/email';
+  import {
+    IMAP_PROBE_PORTS,
+    parseAllowedEmailProbePort,
+    SMTP_PROBE_PORTS,
+  } from '$lib/utils/emailProbe';
   import { currentHashPath, navigateHash } from '$lib/utils/hashRouter';
   import { parseSettingsHash, settingsPathForPane } from '$lib/utils/settingsHash';
+  import { formatDate, type DateFormat } from '$lib/utils/formatters';
   import ExternalClientPermissions from '$lib/components/ExternalClientPermissions.svelte';
   import ImportExport from '$lib/components/ImportExport.svelte';
+  import MailActions from '$lib/components/MailActions.svelte';
+  import CaldavPublish from '$lib/components/CaldavPublish.svelte';
+  import PocketTransfer from '$lib/components/PocketTransfer.svelte';
+  import FolderMerge from '$lib/components/FolderMerge.svelte';
+  import WorkspaceProtection from '$lib/components/WorkspaceProtection.svelte';
+  import { getWorkspaceProtection } from '$lib/stores/workspaceProtection';
 
   // ── Types ────────────────────────────────────────────────────────────────────
 
   type ThemeOption = 'light' | 'dark' | 'system';
-  type DateFormat  = 'YYYY-MM-DD' | 'DD/MM/YYYY' | 'MM/DD/YYYY' | 'MMM D, YYYY';
   type ExternalClientActivationMode = EditableExternalClientPermissionMode;
 
   type SettingsPane = 'appearance' | 'data' | 'integrations';
@@ -53,22 +69,9 @@
   // ── Constants ────────────────────────────────────────────────────────────────
 
   const CURRENCIES = [
-    { code: 'USD', label: 'USD — US Dollar' },
-    { code: 'EUR', label: 'EUR — Euro' },
-    { code: 'GBP', label: 'GBP — British Pound' },
-    { code: 'JPY', label: 'JPY — Japanese Yen' },
-    { code: 'KES', label: 'KES — Kenyan Shilling' },
-    { code: 'NGN', label: 'NGN — Nigerian Naira' },
-    { code: 'ZAR', label: 'ZAR — South African Rand' },
-    { code: 'INR', label: 'INR — Indian Rupee' },
-    { code: 'BRL', label: 'BRL — Brazilian Real' },
-    { code: 'MXN', label: 'MXN — Mexican Peso' },
-    { code: 'EGP', label: 'EGP — Egyptian Pound' },
-    { code: 'SAR', label: 'SAR — Saudi Riyal' },
-    { code: 'AED', label: 'AED — UAE Dirham' },
-    { code: 'CAD', label: 'CAD — Canadian Dollar' },
-    { code: 'AUD', label: 'AUD — Australian Dollar' },
+    'USD', 'EUR', 'GBP', 'JPY', 'KES', 'NGN', 'ZAR', 'INR', 'BRL', 'MXN', 'EGP', 'SAR', 'AED', 'CAD', 'AUD',
   ];
+  const currencyNames = $derived(new Intl.DisplayNames(getLocale(), { type: 'currency' }));
 
   const THEME_OPTIONS: { value: ThemeOption; labelKey: string }[] = [
     { value: 'light',  labelKey: 'settings.themeLight' },
@@ -76,12 +79,8 @@
     { value: 'system', labelKey: 'settings.themeSystem' },
   ];
 
-  const DATE_FORMATS: { value: DateFormat; example: string }[] = [
-    { value: 'MMM D, YYYY',  example: 'Mar 5, 2026' },
-    { value: 'MM/DD/YYYY',   example: '03/05/2026' },
-    { value: 'DD/MM/YYYY',   example: '05/03/2026' },
-    { value: 'YYYY-MM-DD',   example: '2026-03-05' },
-  ];
+  const DATE_FORMATS: DateFormat[] = ['MMM D, YYYY', 'MM/DD/YYYY', 'DD/MM/YYYY', 'YYYY-MM-DD'];
+  const DATE_FORMAT_SAMPLE = '2026-03-05';
 
   const EXTERNAL_CLIENT_ACTIVATION_MODES: {
     value: ExternalClientActivationMode;
@@ -119,13 +118,30 @@
   let imapTestLoading = $state(false);
   let smtpTestMessage = $state<string | null>(null);
   let imapTestMessage = $state<string | null>(null);
+  let smtpTestRevision = 0;
+  let imapTestRevision = 0;
 
   let showImportExport = $state(false);
   let backupDirLocal = $state('');
+  let backupRestoreGrant = $state<string | null>(null);
   let backupBusy = $state<null | 'select' | 'create' | 'validate' | 'restore'>(null);
   let backupMessage = $state<string | null>(null);
   let backupError = $state<string | null>(null);
+  // Only feedback without a toast needs a live announcement here.
+  let backupNotice = $state<{ text: string; error: boolean } | null>(null);
+  // Key the returning button to the notice. Orca can cache the old description
+  // even when the accessibility tree already exposes the new one.
+  let restoreButton = $state.raw<HTMLButtonElement>();
+  const restoreNotice = $derived(backupNotice && !backupNotice.error ? backupNotice : null);
+  const restoreDescription = $derived(restoreNotice
+    ? `${restoreNotice.text}. ${t('settings.backupRestoreActionDesc')}`
+    : t('settings.backupRestoreActionDesc'));
   let lastBackupValidation = $state<LocalBackupValidation | null>(null);
+  let customBackupEncryption = $state(false);
+  let backupCreatePassphrase = $state('');
+  let backupCreateConfirmation = $state('');
+  let backupRestorePassphrase = $state('');
+  const protection = getWorkspaceProtection();
   let externalClients = $state<ExternalClient[]>([]);
   let externalClientsLoading = $state(false);
   let externalClientsError = $state<string | null>(null);
@@ -141,17 +157,20 @@
   let externalClientActivationMessages = $state<Record<string, string>>({});
   let externalClientActivationErrors = $state<Record<string, string>>({});
   let activePane = $state<SettingsPane>('appearance');
-  let settingsBootstrapped = false;
-  let integrationsLoaded = false;
+  let settingsRevision = -1;
+  let integrationsRevision = -1;
 
   // ── Lifecycle ────────────────────────────────────────────────────────────────
 
   $effect(() => {
-    if (settingsBootstrapped) {
+    if (settingsRevision === settingsStore.loadRevision) {
       return;
     }
 
-    settingsBootstrapped = true;
+    settingsRevision = settingsStore.loadRevision;
+    reminderLeadDirty = false;
+    emailFieldDirty = {};
+    invalidateEmailTests();
     reminderLeadMinutesLocal = String(settingsStore.reminderLeadMinutes);
     smtpHostLocal = settingsStore.smtpHost;
     smtpPortLocal = String(settingsStore.smtpPort);
@@ -162,23 +181,28 @@
     imapUsernameLocal = settingsStore.imapUsername;
   });
 
-  let settingsHashBound = false;
   $effect(() => {
-    if (settingsHashBound || typeof window === 'undefined') {
-      return;
-    }
-
-    settingsHashBound = true;
-    applySettingsHash(currentHashPath());
-    window.addEventListener('hashchange', () => applySettingsHash(currentHashPath()));
+    const syncPane = () => applySettingsHash(currentHashPath());
+    syncPane();
+    window.addEventListener('hashchange', syncPane);
+    return () => window.removeEventListener('hashchange', syncPane);
   });
 
   $effect(() => {
-    if (activePane !== 'integrations' || integrationsLoaded) {
+    if (activePane === 'data') return;
+    backupCreatePassphrase = '';
+    backupCreateConfirmation = '';
+    backupRestorePassphrase = '';
+    if (lastBackupValidation?.metadata.encrypted) lastBackupValidation = null;
+  });
+
+  $effect(() => {
+    if (activePane !== 'integrations' || integrationsRevision === settingsStore.loadRevision) {
       return;
     }
 
-    integrationsLoaded = true;
+    integrationsRevision = settingsStore.loadRevision;
+    externalClients = [];
     void loadExternalClients();
   });
 
@@ -229,9 +253,9 @@
     let next = current;
 
     if (event.key === 'ArrowRight') {
-      next = (current + 1) % panes.length;
+      next = (current + (isRtl() ? -1 : 1) + panes.length) % panes.length;
     } else if (event.key === 'ArrowLeft') {
-      next = (current - 1 + panes.length) % panes.length;
+      next = (current + (isRtl() ? 1 : -1) + panes.length) % panes.length;
     } else if (event.key === 'Home') {
       next = 0;
     } else {
@@ -292,22 +316,31 @@
     }
   }
 
+  function invalidateEmailTests() {
+    smtpTestRevision++;
+    imapTestRevision++;
+    smtpTestMessage = null;
+    imapTestMessage = null;
+  }
+
   async function handleEmailIntegrationToggle() {
+    invalidateEmailTests();
     await updateSetting('emailIntegrationEnabled', !settingsStore.emailIntegrationEnabled);
   }
 
   function markEmailFieldDirty(key: string) {
     emailFieldDirty = { ...emailFieldDirty, [key]: true };
+    if (key === 'smtpHost' || key === 'smtpPort') {
+      smtpTestRevision++;
+      smtpTestMessage = null;
+    } else if (key === 'imapHost' || key === 'imapPort') {
+      imapTestRevision++;
+      imapTestMessage = null;
+    }
   }
 
   function clearEmailFieldDirty(key: string) {
     emailFieldDirty = { ...emailFieldDirty, [key]: false };
-  }
-
-  function parsePort(raw: string, fallback: number): number {
-    const parsed = Number.parseInt(raw, 10);
-    if (!Number.isFinite(parsed)) return fallback;
-    return Math.min(65535, Math.max(1, parsed));
   }
 
   async function commitEmailStringSetting<K extends keyof AppSettings>(
@@ -324,25 +357,35 @@
   async function commitEmailPortSetting<K extends keyof AppSettings>(
     key: K,
     value: string,
-    fallback: number,
     setLocal: (next: string) => void,
   ) {
     if (!emailFieldDirty[String(key)]) return;
     clearEmailFieldDirty(String(key));
-    const normalized = parsePort(value, fallback);
+    const allowedPorts = String(key) === 'smtpPort' ? SMTP_PROBE_PORTS : IMAP_PROBE_PORTS;
+    const normalized = parseAllowedEmailProbePort(value, allowedPorts);
+    if (normalized === null) {
+      if (String(key) === 'smtpPort') smtpTestMessage = `${t('settings.emailPortNotAllowed')} ${t('settings.emailAllowedPorts', { ports: allowedPorts.join(', ') })}`;
+      else imapTestMessage = `${t('settings.emailPortNotAllowed')} ${t('settings.emailAllowedPorts', { ports: allowedPorts.join(', ') })}`;
+      return;
+    }
     setLocal(String(normalized));
     await updateSetting(key, normalized as AppSettings[K]);
   }
 
   async function testSmtpConnection() {
     const host = smtpHostLocal.trim();
-    const port = parsePort(smtpPortLocal, 587);
+    const port = parseAllowedEmailProbePort(smtpPortLocal, SMTP_PROBE_PORTS);
     if (!host) {
-      smtpTestMessage = t('settings.emailTestFailed');
+      smtpTestMessage = t('settings.emailHostRequired');
+      return;
+    }
+    if (port === null) {
+      smtpTestMessage = `${t('settings.emailPortNotAllowed')} ${t('settings.emailAllowedPorts', { ports: SMTP_PROBE_PORTS.join(', ') })}`;
       return;
     }
 
     smtpPortLocal = String(port);
+    const revision = ++smtpTestRevision;
     smtpTestLoading = true;
     smtpTestMessage = null;
     try {
@@ -351,12 +394,13 @@
         host,
         port,
       });
+      if (revision !== smtpTestRevision) return;
       smtpTestMessage = result.success
         ? `${t('settings.emailTestSuccess')} (${result.latencyMs}ms)`
-        : `${t('settings.emailTestFailed')}: ${result.details}`;
+        : t('settings.emailTestFailed');
     } catch (err) {
       console.error('[Settings] SMTP test failed:', err);
-      smtpTestMessage = t('settings.emailTestFailed');
+      if (revision === smtpTestRevision) smtpTestMessage = t('settings.emailTestFailed');
     } finally {
       smtpTestLoading = false;
     }
@@ -364,13 +408,18 @@
 
   async function testImapConnection() {
     const host = imapHostLocal.trim();
-    const port = parsePort(imapPortLocal, 993);
+    const port = parseAllowedEmailProbePort(imapPortLocal, IMAP_PROBE_PORTS);
     if (!host) {
-      imapTestMessage = t('settings.emailTestFailed');
+      imapTestMessage = t('settings.emailHostRequired');
+      return;
+    }
+    if (port === null) {
+      imapTestMessage = `${t('settings.emailPortNotAllowed')} ${t('settings.emailAllowedPorts', { ports: IMAP_PROBE_PORTS.join(', ') })}`;
       return;
     }
 
     imapPortLocal = String(port);
+    const revision = ++imapTestRevision;
     imapTestLoading = true;
     imapTestMessage = null;
     try {
@@ -379,12 +428,13 @@
         host,
         port,
       });
+      if (revision !== imapTestRevision) return;
       imapTestMessage = result.success
         ? `${t('settings.emailTestSuccess')} (${result.latencyMs}ms)`
-        : `${t('settings.emailTestFailed')}: ${result.details}`;
+        : t('settings.emailTestFailed');
     } catch (err) {
       console.error('[Settings] IMAP test failed:', err);
-      imapTestMessage = t('settings.emailTestFailed');
+      if (revision === imapTestRevision) imapTestMessage = t('settings.emailTestFailed');
     } finally {
       imapTestLoading = false;
     }
@@ -401,38 +451,42 @@
   }
 
   function selectedBackupIsValidated() {
-    return backupDirLocal.trim() !== '' && lastBackupValidation?.backup_dir === backupDirLocal;
+    return backupRestoreGrant !== null && lastBackupValidation !== null;
   }
 
   function clearBackupFeedback() {
     backupMessage = null;
     backupError = null;
+    backupNotice = null;
   }
 
-  function setSelectedBackupDir(path: string) {
-    backupDirLocal = path;
+  function clearBackupSelection() {
+    backupDirLocal = '';
+    backupRestoreGrant = null;
+    backupRestorePassphrase = '';
+    lastBackupValidation = null;
+  }
+
+  function updateBackupRestorePassphrase(event: Event) {
+    backupRestorePassphrase = (event.target as HTMLInputElement).value;
     lastBackupValidation = null;
     clearBackupFeedback();
   }
 
-  function selectedDialogPath(value: string | string[] | null): string | null {
-    if (Array.isArray(value)) {
-      return value[0] ?? null;
-    }
-    return value;
-  }
-
-  function requireBackupDir(): string | null {
-    const path = backupDirLocal.trim();
-    if (!path) {
+  function requireBackupGrant(): string | null {
+    if (!backupRestoreGrant) {
       backupError = t('settings.backupMissingFolder');
       uiStore.toastError(t('settings.backupMissingFolder'));
       return null;
     }
-    return path;
+    return backupRestoreGrant;
   }
 
-  function backupErrorMessage(err: unknown): string {
+  function backupErrorMessage(err: unknown, passphrase?: string): string {
+    if (isBackupPassphraseError(err)) {
+      return t('protection.backupPassphraseRejected');
+    }
+    if (passphrase) return t('settings.backupFailed');
     if (err instanceof Error && err.message.trim()) {
       return err.message;
     }
@@ -609,17 +663,17 @@
   async function handleChooseBackupFolder() {
     backupBusy = 'select';
     try {
-      const { open: openDialog } = await import('@tauri-apps/plugin-dialog');
-      const selected = selectedDialogPath(await openDialog({
-        directory: true,
-        multiple: false,
+      const selected = await pickLocalFile('backup_restore', {
         title: t('settings.backupDirectoryPickerTitle'),
-      }));
-
+      });
       if (selected) {
-        setSelectedBackupDir(selected);
+        clearBackupSelection();
+        backupDirLocal = selected.display_path;
+        backupRestoreGrant = selected.grant_id;
+        clearBackupFeedback();
       }
     } catch (err) {
+      clearBackupFeedback();
       backupError = backupErrorMessage(err);
       uiStore.toastError(`${t('settings.backupFailed')}: ${backupError}`);
     } finally {
@@ -627,78 +681,110 @@
     }
   }
 
-  async function handleCreateBackup() {
-    const backupDir = requireBackupDir();
-    if (!backupDir) return;
+  async function handleCreateBackup(event: SubmitEvent) {
+    event.preventDefault();
+    if (backupBusy) return;
+    clearBackupFeedback();
+    const passphrase = customBackupEncryption ? backupCreatePassphrase : undefined;
+    if (customBackupEncryption) {
+      if (!passphrase || Array.from(passphrase).length < 12) {
+        backupNotice = { text: t('protection.passphraseLength'), error: true };
+        return;
+      }
+      if (passphrase !== backupCreateConfirmation) {
+        backupNotice = { text: t('protection.credentialsMismatch'), error: true };
+        return;
+      }
+    }
 
     backupBusy = 'create';
-    clearBackupFeedback();
-    lastBackupValidation = null;
+    backupCreatePassphrase = '';
+    backupCreateConfirmation = '';
     try {
-      const backup = await createLocalBackup(backupDir);
+      const selected = await pickLocalFile('backup_create', { title: t('settings.backupDirectoryPickerTitle') });
+      if (!selected) return;
+      const backup = await createLocalBackup(selected.grant_id, passphrase);
       backupMessage = t('settings.backupCreated', { path: backup.backup_dir });
       uiStore.toastSuccess(t('settings.backupCreated', { path: backup.backup_dir }));
     } catch (err) {
-      backupError = backupErrorMessage(err);
+      backupError = backupErrorMessage(err, passphrase);
       uiStore.toastError(`${t('settings.backupFailed')}: ${backupError}`);
     } finally {
       backupBusy = null;
     }
   }
 
-  async function validateSelectedBackup(backupDir: string): Promise<LocalBackupValidation> {
-    const validation = await validateLocalBackup(backupDir);
-    lastBackupValidation = validation;
-    backupMessage = t('settings.backupValidated', { path: validation.backup_dir });
-    return validation;
+  function showBackupValidationFailure(error: unknown, passphrase?: string) {
+    lastBackupValidation = null;
+    backupRestorePassphrase = '';
+    backupError = backupErrorMessage(error, passphrase);
+    if (!isBackupPassphraseError(error)) {
+      clearBackupSelection();
+      backupError += ` ${t('import.preImportBackupReselect')}`;
+    }
+    uiStore.toastError(`${t('settings.backupFailed')}: ${backupError}`);
   }
 
   async function handleValidateBackup() {
-    const backupDir = requireBackupDir();
-    if (!backupDir) return;
+    const grantId = requireBackupGrant();
+    if (!grantId) return;
 
     backupBusy = 'validate';
     clearBackupFeedback();
+    const passphrase = backupRestorePassphrase || undefined;
     try {
-      const validation = await validateSelectedBackup(backupDir);
-      uiStore.toastSuccess(t('settings.backupValidated', { path: validation.backup_dir }));
+      const validation = await validateLocalBackup(grantId, passphrase);
+      if (activePane !== 'data' || (backupRestorePassphrase || undefined) !== passphrase) return;
+      lastBackupValidation = validation;
+      backupMessage = t('settings.backupValidated', { path: validation.backup_dir });
+      uiStore.toastSuccess(backupMessage);
     } catch (err) {
-      lastBackupValidation = null;
-      backupError = backupErrorMessage(err);
-      uiStore.toastError(`${t('settings.backupFailed')}: ${backupError}`);
+      showBackupValidationFailure(err, passphrase);
     } finally {
       backupBusy = null;
     }
   }
 
-  async function handleRestoreBackup() {
-    const backupDir = requireBackupDir();
-    if (!backupDir) return;
+  async function handleRestoreBackup(event: MouseEvent & { currentTarget: HTMLButtonElement }) {
+    if (!selectedBackupIsValidated() || backupBusy) return;
+    const grantId = requireBackupGrant();
+    if (!grantId) return;
 
+    const hadFocus = document.activeElement === event.currentTarget;
+    let cancelled = false;
     backupBusy = 'restore';
     clearBackupFeedback();
-    let restoreRevalidationComplete = false;
+    const passphrase = backupRestorePassphrase || undefined;
     try {
-      const validation = await validateSelectedBackup(backupDir);
-      restoreRevalidationComplete = true;
-      const confirmed = window.confirm(t('settings.backupRestoreConfirm'));
+      await validateLocalBackup(grantId, passphrase);
+      if (activePane !== 'data' || (backupRestorePassphrase || undefined) !== passphrase) return;
+      const confirmed = await confirmAction(t('settings.backupRestoreConfirm'));
+      if (activePane !== 'data' || backupRestoreGrant !== grantId || !selectedBackupIsValidated()
+        || (backupRestorePassphrase || undefined) !== passphrase) return;
       if (!confirmed) {
-        backupMessage = t('settings.backupRestoreCancelled');
+        cancelled = true;
+        backupNotice = { text: t('settings.backupRestoreCancelled'), error: false };
         return;
       }
 
-      const result = await restoreLocalBackupToAppData(validation.backup_dir, true);
-      await reloadWorkspaceAfterDataReplace();
+      const result = await restoreLocalBackupToAppData(grantId, true, passphrase);
+      clearBackupSelection();
       backupMessage = t('settings.backupRestored', { path: result.database_path });
-      uiStore.toastSuccess(t('settings.backupRestored', { path: result.database_path }));
-    } catch (err) {
-      if (!restoreRevalidationComplete) {
-        lastBackupValidation = null;
+      try {
+        await reloadWorkspaceAfterDataReplace();
+        uiStore.toastSuccess(backupMessage);
+      } catch (err) {
+        backupError = t('settings.backupRestoreRefreshFailed', { detail: backupErrorMessage(err) });
+        uiStore.toastWarning(backupError);
       }
-      backupError = backupErrorMessage(err);
-      uiStore.toastError(`${t('settings.backupFailed')}: ${backupError}`);
+    } catch (err) {
+      showBackupValidationFailure(err, passphrase);
     } finally {
       backupBusy = null;
+      if (cancelled && hadFocus) {
+        await tick();
+        if (restoreButton?.isConnected && document.activeElement === document.body) restoreButton.focus();
+      }
     }
   }
 </script>
@@ -770,8 +856,8 @@
                 aria-checked={settingsStore.language === locale.code}
                 type="button"
               >
-                <span class="locale-native">{locale.nativeName}</span>
-                <span class="locale-name">{locale.name}</span>
+                <bdi class="locale-native" lang={locale.code}>{locale.nativeName}</bdi>
+                <bdi class="locale-name" lang="en">{locale.name}</bdi>
                 {#if settingsStore.language === locale.code}
                   <span class="locale-check" aria-hidden="true">
                     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
@@ -790,7 +876,7 @@
         <div class="card-header">
           <h2 class="section-title" id="currency-heading">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-              <line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 000 7h5a3.5 3.5 0 010 7H6"/>
+              <rect x="2" y="5" width="20" height="14" rx="2"/><circle cx="12" cy="12" r="3"/><path d="M6 12h.01M18 12h.01"/>
             </svg>
             {t('settings.currency')}
           </h2>
@@ -803,12 +889,12 @@
             <label class="field-label" for="currency-select">{t('settings.currency')}</label>
             <select
               id="currency-select"
-              class="input select-input"
+              class="input"
               value={settingsStore.currency}
               onchange={handleCurrencyChange}
             >
-              {#each CURRENCIES as c (c.code)}
-                <option value={c.code}>{c.label}</option>
+              {#each CURRENCIES as code (code)}
+                <option value={code}>{code} — {currencyNames.of(code)}</option>
               {/each}
             </select>
           </div>
@@ -878,17 +964,17 @@
         </div>
         <div class="card-body">
           <div class="date-format-options" role="radiogroup" aria-labelledby="dateformat-heading">
-            {#each DATE_FORMATS as fmt (fmt.value)}
+            {#each DATE_FORMATS as format (format)}
               <button
                 class="date-format-option"
-                class:date-format-option--active={settingsStore.dateFormat === fmt.value}
-                onclick={() => handleDateFormatChange(fmt.value)}
+                class:date-format-option--active={settingsStore.dateFormat === format}
+                onclick={() => handleDateFormatChange(format)}
                 role="radio"
-                aria-checked={settingsStore.dateFormat === fmt.value}
+                aria-checked={settingsStore.dateFormat === format}
                 type="button"
               >
-                <code class="format-code">{fmt.value}</code>
-                <span class="format-example">{fmt.example}</span>
+                <code class="format-code" dir="ltr">{format}</code>
+                <bdi class="format-example">{formatDate(DATE_FORMAT_SAMPLE, format, getLocale())}</bdi>
               </button>
             {/each}
           </div>
@@ -981,7 +1067,7 @@
         <div class="card-header">
           <h2 class="section-title" id="email-heading">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/>
+              <rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>
             </svg>
             {t('settings.emailIntegration')}
             <span class="probe-badge">{t('settings.emailProbeBadge')}</span>
@@ -1022,6 +1108,7 @@
                 <label class="field-label" for="smtp-host">{t('settings.smtpHost')}</label>
                 <input
                   id="smtp-host"
+                  dir="ltr"
                   class="input"
                   type="text"
                   value={smtpHostLocal}
@@ -1035,39 +1122,16 @@
                 <label class="field-label" for="smtp-port">{t('settings.smtpPort')}</label>
                 <input
                   id="smtp-port"
+                  dir="ltr"
                   class="input"
                   type="number"
                   min="1"
                   max="65535"
                   value={smtpPortLocal}
                   oninput={(e) => { smtpPortLocal = (e.target as HTMLInputElement).value; markEmailFieldDirty('smtpPort'); }}
-                  onblur={() => commitEmailPortSetting('smtpPort', smtpPortLocal, 587, (v) => smtpPortLocal = v)}
+                  onblur={() => commitEmailPortSetting('smtpPort', smtpPortLocal, (v) => smtpPortLocal = v)}
                 />
-              </div>
-              <div class="field-row">
-                <label class="field-label" for="smtp-user">{t('settings.smtpUsername')}</label>
-                <input
-                  id="smtp-user"
-                  class="input"
-                  type="text"
-                  value={smtpUsernameLocal}
-                  oninput={(e) => { smtpUsernameLocal = (e.target as HTMLInputElement).value; markEmailFieldDirty('smtpUsername'); }}
-                  onblur={() => commitEmailStringSetting('smtpUsername', smtpUsernameLocal)}
-                  spellcheck={false}
-                />
-              </div>
-              <div class="field-row field-row--wide">
-                <label class="field-label" for="smtp-from">{t('settings.smtpFrom')}</label>
-                <input
-                  id="smtp-from"
-                  class="input"
-                  type="email"
-                  value={smtpFromLocal}
-                  oninput={(e) => { smtpFromLocal = (e.target as HTMLInputElement).value; markEmailFieldDirty('smtpFrom'); }}
-                  onblur={() => commitEmailStringSetting('smtpFrom', smtpFromLocal)}
-                  placeholder="sales@example.com"
-                  autocomplete="email"
-                />
+                <span class="field-hint">{t('settings.emailAllowedPorts', { ports: SMTP_PROBE_PORTS.join(', ') })}</span>
               </div>
               <div class="field-row email-test-row">
                 <button
@@ -1078,9 +1142,7 @@
                 >
                   {smtpTestLoading ? t('common.loading') : t('settings.emailTestConnection')}
                 </button>
-                {#if smtpTestMessage}
-                  <span class="field-hint">{smtpTestMessage}</span>
-                {/if}
+                <span class="field-hint" role="status">{smtpTestMessage ?? ''}</span>
               </div>
             </div>
 
@@ -1089,6 +1151,7 @@
                 <label class="field-label" for="imap-host">{t('settings.imapHost')}</label>
                 <input
                   id="imap-host"
+                  dir="ltr"
                   class="input"
                   type="text"
                   value={imapHostLocal}
@@ -1102,26 +1165,16 @@
                 <label class="field-label" for="imap-port">{t('settings.imapPort')}</label>
                 <input
                   id="imap-port"
+                  dir="ltr"
                   class="input"
                   type="number"
                   min="1"
                   max="65535"
                   value={imapPortLocal}
                   oninput={(e) => { imapPortLocal = (e.target as HTMLInputElement).value; markEmailFieldDirty('imapPort'); }}
-                  onblur={() => commitEmailPortSetting('imapPort', imapPortLocal, 993, (v) => imapPortLocal = v)}
+                  onblur={() => commitEmailPortSetting('imapPort', imapPortLocal, (v) => imapPortLocal = v)}
                 />
-              </div>
-              <div class="field-row">
-                <label class="field-label" for="imap-user">{t('settings.imapUsername')}</label>
-                <input
-                  id="imap-user"
-                  class="input"
-                  type="text"
-                  value={imapUsernameLocal}
-                  oninput={(e) => { imapUsernameLocal = (e.target as HTMLInputElement).value; markEmailFieldDirty('imapUsername'); }}
-                  onblur={() => commitEmailStringSetting('imapUsername', imapUsernameLocal)}
-                  spellcheck={false}
-                />
+                <span class="field-hint">{t('settings.emailAllowedPorts', { ports: IMAP_PROBE_PORTS.join(', ') })}</span>
               </div>
               <div class="field-row email-test-row">
                 <button
@@ -1132,17 +1185,54 @@
                 >
                   {imapTestLoading ? t('common.loading') : t('settings.emailTestConnection')}
                 </button>
-                {#if imapTestMessage}
-                  <span class="field-hint">{imapTestMessage}</span>
-                {/if}
+                <span class="field-hint" role="status">{imapTestMessage ?? ''}</span>
               </div>
             </div>
+            <div class="field-row">
+              <label class="field-label" for="smtp-from">{t('settings.smtpFrom')}</label>
+              <input id="smtp-from" dir="ltr" class="input" type="email" value={smtpFromLocal}
+                oninput={(e) => { smtpFromLocal = (e.target as HTMLInputElement).value; markEmailFieldDirty('smtpFrom'); }}
+                onblur={() => commitEmailStringSetting('smtpFrom', smtpFromLocal)} autocomplete="email" />
+            </div>
+            {#key JSON.stringify([settingsStore.smtpHost, settingsStore.smtpPort, settingsStore.smtpFrom,
+              settingsStore.imapHost, settingsStore.imapPort, settingsStore.loadRevision])}
+              <MailActions disabled={savingKey !== null || Object.values(emailFieldDirty).some(Boolean)
+                || smtpHostLocal.trim() !== settingsStore.smtpHost || smtpPortLocal !== String(settingsStore.smtpPort)
+                || smtpFromLocal.trim() !== settingsStore.smtpFrom || imapHostLocal.trim() !== settingsStore.imapHost
+                || imapPortLocal !== String(settingsStore.imapPort)} />
+            {/key}
+          {/if}
+          {#if settingsStore.smtpUsername || settingsStore.imapUsername}
+            <details>
+              <summary>{t('settings.emailLegacyFields')}</summary>
+              <p class="field-hint">{t('settings.emailLegacyFieldsHint')}</p>
+              <div class="email-grid">
+                {#if settingsStore.smtpUsername}
+                  <div class="field-row">
+                    <label class="field-label" for="smtp-user">{t('settings.smtpUsername')}</label>
+                    <input id="smtp-user" dir="ltr" class="input" type="text" value={smtpUsernameLocal}
+                      oninput={(e) => { smtpUsernameLocal = (e.target as HTMLInputElement).value; markEmailFieldDirty('smtpUsername'); }}
+                      onblur={() => commitEmailStringSetting('smtpUsername', smtpUsernameLocal)} spellcheck={false} />
+                  </div>
+                {/if}
+                {#if settingsStore.imapUsername}
+                  <div class="field-row">
+                    <label class="field-label" for="imap-user">{t('settings.imapUsername')}</label>
+                    <input id="imap-user" dir="ltr" class="input" type="text" value={imapUsernameLocal}
+                      oninput={(e) => { imapUsernameLocal = (e.target as HTMLInputElement).value; markEmailFieldDirty('imapUsername'); }}
+                      onblur={() => commitEmailStringSetting('imapUsername', imapUsernameLocal)} spellcheck={false} />
+                  </div>
+                {/if}
+              </div>
+            </details>
           {/if}
         </div>
       </section>
+      <CaldavPublish />
       {/if}
 
       {#if activePane === 'data'}
+      <WorkspaceProtection />
       <!-- Data management -->
       <section class="card settings-section" aria-labelledby="data-heading">
         <div class="card-header">
@@ -1158,7 +1248,6 @@
           <div class="data-guidance" data-testid="settings-data-guidance">
             <span class="data-action-label">{t('settings.dataGuidanceTitle')}</span>
             <span class="data-action-desc">{t('settings.dataGuidance')}</span>
-            <span class="data-action-warning">{t('settings.backupUnencryptedWarning')}</span>
           </div>
           <div class="data-action">
             <div class="data-action-info">
@@ -1195,12 +1284,11 @@
             </button>
           </div>
 
-          <div class="backup-panel" aria-live="polite">
+          <div class="backup-panel">
             <div class="backup-panel-header">
               <div class="data-action-info">
                 <span class="data-action-label">{t('settings.backupRestore')}</span>
                 <span class="data-action-desc">{t('settings.backupRestoreDesc')}</span>
-                <span class="data-action-warning">{t('settings.backupUnencryptedWarning')}</span>
               </div>
               <button
                 class="btn btn-secondary btn-sm"
@@ -1212,62 +1300,119 @@
               </button>
             </div>
 
+            <form class="backup-fields" onsubmit={handleCreateBackup} autocomplete="off">
+              <label class="backup-encryption-choice">
+                <input type="checkbox" checked={customBackupEncryption} disabled={backupBusy !== null}
+                  onchange={(event) => {
+                    customBackupEncryption = event.currentTarget.checked;
+                    backupCreatePassphrase = '';
+                    backupCreateConfirmation = '';
+                    clearBackupFeedback();
+                  }} />
+                {t(protection.status?.workspace_encrypted ? 'protection.backupCustomEncryption' : 'protection.encryptBackup')}
+              </label>
+              {#if customBackupEncryption}
+                <div class="backup-fields">
+                  <label class="field-label" for="backup-create-passphrase">{t('protection.backupNewPassphrase')}</label>
+                  <input id="backup-create-passphrase" class="input" type="password" autocomplete="new-password"
+                    required minlength="12" disabled={backupBusy !== null} aria-describedby="backup-create-passphrase-hint"
+                    bind:value={backupCreatePassphrase} />
+                  <label class="field-label" for="backup-create-confirmation">{t('protection.backupConfirmPassphrase')}</label>
+                  <input id="backup-create-confirmation" class="input" type="password" autocomplete="new-password"
+                    required disabled={backupBusy !== null} bind:value={backupCreateConfirmation} />
+                  <span class="field-hint" id="backup-create-passphrase-hint">
+                    {t('protection.passphraseLength')} {t('protection.backupPassphraseHelp')}
+                  </span>
+                </div>
+              {:else if protection.status?.workspace_encrypted}
+                <span class="field-hint">{t('protection.backupWorkspaceEncryption')}</span>
+              {:else}
+                <span class="data-action-warning">{t('settings.backupUnencryptedWarning')}</span>
+              {/if}
+              <div class="backup-actions">
+                <button class="btn btn-secondary btn-sm" type="submit"
+                  disabled={backupBusy !== null} title={t('settings.backupCreateDesc')}>
+                  {backupBusy === 'create' ? t('common.loading') : t('settings.backupCreate')}
+                </button>
+              </div>
+            </form>
+
             <div class="backup-folder">
               <span class="field-label">{t('settings.backupSelectedFolder')}</span>
-              <span class="backup-path">{backupDirLocal || t('settings.backupNoFolder')}</span>
+              <span class="backup-path">
+                {#if backupDirLocal}
+                  <bdi dir="ltr">{backupDirLocal}</bdi>
+                {:else}
+                  {t('settings.backupNoFolder')}
+                {/if}
+              </span>
             </div>
+
+            {#if backupRestoreGrant}
+              <div class="backup-fields">
+                <label class="field-label" for="backup-restore-passphrase">{t('protection.backupPassphrase')}</label>
+                <input id="backup-restore-passphrase" class="input" type="password" autocomplete="off"
+                  aria-describedby="backup-restore-passphrase-hint" disabled={backupBusy !== null}
+                  value={backupRestorePassphrase} oninput={updateBackupRestorePassphrase} />
+                <span class="field-hint" id="backup-restore-passphrase-hint">{t('protection.backupRestoreHelp')}</span>
+              </div>
+            {/if}
 
             <div class="backup-actions">
               <button
                 class="btn btn-secondary btn-sm"
-                onclick={handleCreateBackup}
-                type="button"
-                disabled={!backupDirLocal || backupBusy !== null}
-                title={t('settings.backupCreateDesc')}
-              >
-                {backupBusy === 'create' ? t('common.loading') : t('settings.backupCreate')}
-              </button>
-              <button
-                class="btn btn-secondary btn-sm"
                 onclick={handleValidateBackup}
                 type="button"
-                disabled={!backupDirLocal || backupBusy !== null}
+                disabled={!backupRestoreGrant || backupBusy !== null}
                 title={t('settings.backupValidateDesc')}
               >
                 {backupBusy === 'validate' ? t('common.loading') : t('settings.backupValidate')}
               </button>
-              <button
-                class="btn btn-secondary btn-sm btn-danger-soft"
-                onclick={handleRestoreBackup}
-                type="button"
-                disabled={!selectedBackupIsValidated() || backupBusy !== null}
-                title={t('settings.backupRestoreActionDesc')}
-              >
-                {backupBusy === 'restore' ? t('common.loading') : t('settings.backupRestoreAction')}
-              </button>
+              {#key restoreNotice}
+                <button
+                  class="btn btn-secondary btn-sm btn-danger-soft"
+                  bind:this={restoreButton}
+                  onclick={handleRestoreBackup}
+                  type="button"
+                  disabled={!selectedBackupIsValidated() || backupBusy !== null}
+                  title={restoreDescription}
+                >
+                  {backupBusy === 'restore' ? t('common.loading') : t('settings.backupRestoreAction')}
+                </button>
+              {/key}
             </div>
 
             {#if lastBackupValidation}
               <dl class="backup-metadata" aria-label={t('settings.backupMetadata')}>
                 <div>
                   <dt>{t('settings.backupCreatedAt')}</dt>
-                  <dd>{lastBackupValidation.metadata.created_at}</dd>
+                  <dd><bdi dir="ltr">{lastBackupValidation.metadata.created_at}</bdi></dd>
                 </div>
                 <div>
                   <dt>{t('settings.backupSchemaVersion')}</dt>
-                  <dd>{lastBackupValidation.metadata.schema_version}</dd>
+                  <dd><bdi dir="ltr">{lastBackupValidation.metadata.schema_version}</bdi></dd>
                 </div>
                 <div>
                   <dt>{t('settings.backupAppVersion')}</dt>
-                  <dd>{lastBackupValidation.metadata.app_version}</dd>
+                  <dd><bdi dir="ltr">{lastBackupValidation.metadata.app_version}</bdi></dd>
                 </div>
                 <div>
                   <dt>{t('settings.backupDeviceId')}</dt>
-                  <dd>{lastBackupValidation.metadata.device_id}</dd>
+                  <dd><bdi dir="ltr">{lastBackupValidation.metadata.device_id}</bdi></dd>
+                </div>
+                <div>
+                  <dt>{t('protection.backupProtection')}</dt>
+                  <dd>{t(lastBackupValidation.metadata.encrypted ? 'protection.enabled' : 'protection.disabled')}</dd>
                 </div>
               </dl>
             {/if}
 
+            <div class="backup-notice" role="status" aria-live="polite" aria-atomic="true">
+              {#if backupNotice}
+                <p class="backup-status" class:backup-status--error={backupNotice.error}
+                  class:backup-status--success={!backupNotice.error}>{backupNotice.text}</p>
+              {/if}
+            </div>
             {#if backupMessage}
               <p class="backup-status backup-status--success">{backupMessage}</p>
             {/if}
@@ -1277,6 +1422,10 @@
           </div>
         </div>
       </section>
+      <FolderMerge onMerged={reloadWorkspaceAfterDataReplace} />
+      {#key settingsStore.loadRevision}
+        <PocketTransfer />
+      {/key}
       {/if}
     </div>
 
@@ -1295,12 +1444,7 @@
         <div class="card-body about-body">
           <!-- App logo mark -->
           <div class="about-logo" aria-hidden="true">
-            <svg width="36" height="36" viewBox="0 0 36 36" fill="none" aria-hidden="true">
-              <rect width="36" height="36" rx="8" fill="#20808D"/>
-              <path d="M9 18C9 13.03 13.03 9 18 9C22.97 9 27 13.03 27 18" stroke="white" stroke-width="2.5" stroke-linecap="round"/>
-              <path d="M18 27C15.24 27 12.76 25.76 11.1 23.8" stroke="white" stroke-width="2.5" stroke-linecap="round"/>
-              <circle cx="18" cy="18" r="3" fill="white"/>
-            </svg>
+            <BrandMark size={36} />
           </div>
 
           <div class="about-app">
@@ -1316,7 +1460,7 @@
 
           <!-- Version -->
           <div class="about-meta">
-            <span class="about-meta-item">v1.0.0</span>
+            <span class="about-meta-item">v{__APP_VERSION__}</span>
             <span class="about-meta-item">900 Labs</span>
             <a
               class="about-meta-link"
@@ -1327,6 +1471,9 @@
               GitHub
             </a>
           </div>
+          {#if import.meta.env.VITE_900CRM_SIGNED_UPDATES === '1'}
+            <SignedUpdates />
+          {/if}
         </div>
       </section>
     </aside>
@@ -1365,6 +1512,7 @@
                 <label class="field-label" for="external-client-name">{t('settings.externalClientName')}</label>
                 <input
                   id="external-client-name"
+                  dir="auto"
                   class="input"
                   type="text"
                   value={externalClientName}
@@ -1377,6 +1525,7 @@
                 <label class="field-label" for="external-client-type">{t('settings.externalClientType')}</label>
                 <input
                   id="external-client-type"
+                  dir="auto"
                   class="input"
                   type="text"
                   value={externalClientType}
@@ -1420,8 +1569,8 @@
                 <article class="external-client-row">
                   <div class="external-client-row-header">
                     <div class="external-client-title">
-                      <strong>{client.name}</strong>
-                      <span>{client.clientType}</span>
+                      <strong><bdi>{client.name}</bdi></strong>
+                      <span><bdi>{client.clientType}</bdi></span>
                     </div>
                     <span class:external-client-badge--enabled={client.enabled} class="external-client-badge">
                       {client.enabled ? t('settings.externalClientEnabled') : t('settings.externalClientDisabled')}
@@ -1430,7 +1579,7 @@
                   <dl class="external-client-meta">
                     <div>
                       <dt>{t('settings.externalClientPermissionMode')}</dt>
-                      <dd>{client.permissionMode}</dd>
+                      <dd><bdi dir="ltr">{client.permissionMode}</bdi></dd>
                     </div>
                     <div>
                       <dt>{t('common.created')}</dt>
@@ -1454,7 +1603,7 @@
                           onchange={(e) => handleExternalClientActivationModeChange(client.id, e)}
                           disabled={externalClientActivationSaving[client.id]}
                         >
-                          {#each EXTERNAL_CLIENT_ACTIVATION_MODES as option}
+                          {#each EXTERNAL_CLIENT_ACTIVATION_MODES as option (option.value)}
                             <option value={option.value}>{t(option.labelKey)}</option>
                           {/each}
                         </select>
@@ -1559,13 +1708,13 @@
 
   .settings-grid {
     display: grid;
-    grid-template-columns: 1fr 300px;
+    grid-template-columns: minmax(0, 1fr) 300px;
     gap: var(--space-6);
     align-items: start;
   }
 
   .settings-grid--single {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .settings-grid--single .settings-main {
@@ -1574,7 +1723,7 @@
 
   @media (max-width: 900px) {
     .settings-grid {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
     }
   }
 
@@ -1664,7 +1813,7 @@
   .locale-check {
     position: absolute;
     inset-inline-end: var(--space-3);
-    top: var(--space-3);
+    inset-block-start: var(--space-3);
     color: var(--color-primary);
   }
 
@@ -1682,19 +1831,6 @@
     color: var(--text-secondary);
     text-transform: uppercase;
     letter-spacing: 0.05em;
-  }
-
-  .select-input {
-    appearance: none;
-    background-image: url("data:image/svg+xml,%3Csvg width='10' height='6' viewBox='0 0 10 6' fill='none' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%2313343B' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
-    background-repeat: no-repeat;
-    background-position: right var(--space-3) center;
-    padding-inline-end: var(--space-8);
-    cursor: pointer;
-  }
-
-  :global([data-theme="dark"]) .select-input {
-    background-image: url("data:image/svg+xml,%3Csvg width='10' height='6' viewBox='0 0 10 6' fill='none' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%23FCFAF6' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E");
   }
 
   /* ── Theme options ───────────────────────────────────────────────────────── */
@@ -1885,10 +2021,6 @@
     border: var(--border-width) solid var(--border-default);
     border-radius: var(--radius-md);
     background-color: var(--surface-raised);
-  }
-
-  .field-row--wide {
-    grid-column: span 2;
   }
 
   .email-test-row {
@@ -2100,8 +2232,8 @@
   }
 
   .external-client-badge--enabled {
-    color: var(--color-success-600);
-    border-color: var(--color-success-600);
+    color: var(--text-success);
+    border-color: var(--text-success);
   }
 
   .external-client-meta {
@@ -2132,8 +2264,8 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-2);
-    padding-top: var(--space-3);
-    border-top: var(--border-width) solid var(--border-default);
+    padding-block-start: var(--space-3);
+    border-block-start: var(--border-width) solid var(--border-default);
   }
 
   .external-client-activation-controls {
@@ -2164,7 +2296,7 @@
     flex-direction: column;
     align-items: flex-start;
     gap: var(--space-3);
-    color: var(--color-danger-600);
+    color: var(--text-danger);
     font-size: var(--text-xs);
   }
 
@@ -2191,6 +2323,23 @@
     gap: var(--space-1);
   }
 
+  .backup-fields {
+    display: grid;
+    gap: var(--space-2);
+  }
+
+  .backup-fields > .input {
+    width: min(100%, 24rem);
+  }
+
+  .backup-encryption-choice {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    color: var(--text-primary);
+    font-size: var(--text-sm);
+  }
+
   .backup-path {
     font-family: var(--font-mono);
     font-size: var(--text-xs);
@@ -2206,7 +2355,7 @@
   }
 
   .btn-danger-soft {
-    color: var(--color-danger-600);
+    color: var(--text-danger);
     border-color: var(--color-danger-500);
   }
 
@@ -2242,6 +2391,10 @@
     overflow-wrap: anywhere;
   }
 
+  .backup-notice:empty {
+    position: absolute;
+  }
+
   .backup-status {
     margin: 0;
     font-size: var(--text-xs);
@@ -2249,11 +2402,11 @@
   }
 
   .backup-status--success {
-    color: var(--color-success-600);
+    color: var(--text-success);
   }
 
   .backup-status--error {
-    color: var(--color-danger-600);
+    color: var(--text-danger);
   }
 
   @media (max-width: 900px) {
@@ -2261,7 +2414,6 @@
       grid-template-columns: 1fr;
     }
 
-    .field-row--wide,
     .email-test-row {
       grid-column: span 1;
     }

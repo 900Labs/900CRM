@@ -8,6 +8,7 @@
     type CrmEntityType,
     type Note,
   } from '$lib/api/notes';
+  import { confirmAction } from '$lib/utils/confirmAction';
   import { formatRelativeTime } from '$lib/utils/formatters';
 
   let {
@@ -45,6 +46,7 @@
     }
 
     void loadNotes(normalizedEntityType, normalizedEntityId);
+    return () => { loadToken += 1; };
   });
 
   function sortNotes(items: Note[]): Note[] {
@@ -135,20 +137,23 @@
   }
 
   async function removeNote(note: Note): Promise<void> {
-    const confirmed = window.confirm(t('entityNotes.confirmDelete'));
-    if (!confirmed) return;
+    const { id, entityType: type, entityId: ownerId } = note;
+    if (deletingNoteId || type !== entityType || ownerId !== entityId.trim()) return;
 
-    deletingNoteId = note.id;
-    errorMessage = null;
-
+    const token = loadToken;
+    const isCurrent = () => token === loadToken && type === entityType && ownerId === entityId.trim();
+    deletingNoteId = id;
     try {
-      await deleteNote(note.id);
-      notes = notes.filter((item) => item.id !== note.id);
-      if (editingNoteId === note.id) {
+      if (!(await confirmAction(t('entityNotes.confirmDelete'))) || !isCurrent()) return;
+      errorMessage = null;
+      await deleteNote(id);
+      if (!isCurrent()) return;
+      notes = notes.filter((item) => item.id !== id);
+      if (editingNoteId === id) {
         cancelEdit();
       }
     } catch (error) {
-      errorMessage = messageFromError(error, t('entityNotes.deleteFailed'));
+      if (isCurrent()) errorMessage = messageFromError(error, t('entityNotes.deleteFailed'));
     } finally {
       deletingNoteId = null;
     }
@@ -241,7 +246,7 @@
                   class="btn btn-ghost btn-sm danger-action"
                   type="button"
                   onclick={() => void removeNote(note)}
-                  disabled={deletingNoteId === note.id}
+                  disabled={deletingNoteId !== null}
                 >
                   {deletingNoteId === note.id ? t('common.loading') : t('common.delete')}
                 </button>
