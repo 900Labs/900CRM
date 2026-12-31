@@ -3,7 +3,7 @@
    * +page.svelte — Hash route renderer for Tauri shell mode.
    */
 
-  import { browser } from '$app/environment';
+  import { browser } from '$app/env';
   import { t } from '$lib/i18n';
   import Dashboard from './Dashboard.svelte';
   import Contacts from './Contacts.svelte';

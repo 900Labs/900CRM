@@ -6,7 +6,7 @@ Import writes to the account's CRM database. Keep real records out of this test.
 
 ## Desktop test
 
-Create the file once from the repository root with Node.js 20 or later.
+Create the file once from the repository root with a supported [Node.js version](../README.md#prerequisites).
 The command works in a POSIX shell and in Windows Command Prompt.
 
 ```sh

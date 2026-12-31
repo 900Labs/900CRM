@@ -7,8 +7,8 @@ tracks the translations.
 
 ## Prepare a review
 
-From the repository root, run `node scripts/locale-review.mjs` with Node.js 20
-or newer. It checks all ten dictionaries for matching keys and placeholders,
+From the repository root, run `node scripts/locale-review.mjs` with a supported
+[Node.js version](../README.md#prerequisites). It checks all ten dictionaries for matching keys and placeholders,
 including repeated placeholders. It creates `dist/locale-review.html`, a
 standalone page containing only the dictionaries and review controls. Open the
 file locally in a browser. The page makes no network requests.

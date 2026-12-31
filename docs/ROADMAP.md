@@ -25,7 +25,7 @@ builds a debug `.deb`.
 Use the [candidate record](ACCEPTANCE.md#unsigned-0100-candidate) for the exact revision and test scope.
 Use the replacement for the December 29 build. Investigate
 [startup with a populated workspace](ACCEPTANCE.md#installed-startup-and-memory)
-and repeat the [dependency review](ACCEPTANCE.md#dependency-review-on-2026-12-30).
+and repeat the [dependency review](ACCEPTANCE.md#source-review-on-2026-12-31).
 Keep Windows 10, original Windows draft upgrades,
 [Debian shutdown](ACCEPTANCE.md#debian-12-observations-to-reproduce), Ubuntu screen reader output,
 [provider and phone tests](ACCEPTANCE.md#slice-8-checks) and

@@ -107,7 +107,7 @@ git rebase upstream/main
 
 | Tool | Version | How to install |
 |---|---|---|
-| Node.js | 20.19+ on 20.x, 22.13+ on 22.x, or 24+ | [nodejs.org](https://nodejs.org/) |
+| Node.js | 22.17+ on 22.x, or 24+ | [nodejs.org](https://nodejs.org/) |
 | npm | 10 or later | Included with Node.js |
 | Rust (stable) | 1.89 or later | [rustup.rs](https://rustup.rs/) |
 | Git | Any recent version | [git-scm.com](https://git-scm.com/) |
@@ -200,9 +200,8 @@ Understanding where things live helps you know where to make changes.
 │       │   ├── icons/            # App icons (all required sizes)
 │       │   └── tauri.conf.json   # App identifier, window config, bundle config
 │       ├── package.json
-│       ├── svelte.config.js
 │       ├── tsconfig.json
-│       └── vite.config.ts
+│       └── vite.config.ts        # SvelteKit, static adapter and Vite settings
 ├── crates/
 │   ├── crm-core/                 # Shared Rust CRM domain, storage, services
 │   │   └── src/
