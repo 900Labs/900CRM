@@ -11,6 +11,7 @@
    *   - RTL support via CSS logical properties
    */
 
+  import { on } from 'svelte/events';
   import { t } from '$lib/i18n';
   import { keyedItems } from '$lib/utils/listKeys';
   import EmptyState from './EmptyState.svelte';
@@ -26,6 +27,8 @@
     direction?: 'ltr' | 'rtl' | 'auto';
     render?: (row: T) => string;
     cell?: import('svelte').Snippet<[T]>;
+    /** Turn this text cell into the button that opens its row. */
+    openRow?: (row: T) => void;
   }
 
   // ── Props ──────────────────────────────────────────────────────────────────
@@ -47,7 +50,6 @@
     emptyIcon = 'inbox',
     emptyActionLabel = '',
     onemptyaction,
-    onrowclick,
     onnextpage,
     onprevpage,
   }: {
@@ -68,7 +70,6 @@
     emptyIcon?: string;
     emptyActionLabel?: string;
     onemptyaction?: () => void;
-    onrowclick?: (row: unknown) => void;
     onnextpage?: () => void;
     onprevpage?: () => void;
   } = $props();
@@ -82,6 +83,7 @@
   const endItem    = $derived(Math.min(page * pageSize, total));
   const keyedRows  = $derived(keyedItems(rows));
   const refreshing = $derived(loading && keepRowsOnLoad && rows.length > 0);
+  const actionColumn = $derived(columns.find((column) => column.openRow && !column.cell));
 
   // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -89,6 +91,21 @@
     if (col.render) return col.render(row);
     const val = (row as Record<string, unknown>)[col.key];
     return val != null ? String(val) : '';
+  }
+
+  function activateRow(row: unknown) {
+    if (!loading) actionColumn?.openRow?.(row);
+  }
+
+  function rowPointerShortcut(row: unknown) {
+    const controls = 'a[href], button, input, select, textarea, label, summary, [contenteditable], [tabindex], [role="button"], [role="link"]';
+    // The name button provides keyboard access. The rest of the native row is a pointer shortcut.
+    return (element: HTMLTableRowElement) => on(element, 'click', (event) => {
+      if (event.defaultPrevented || event.button !== 0 || !(event.target instanceof Element)) return;
+      const control = event.target.closest(controls);
+      if (control && element.contains(control)) return;
+      activateRow(row);
+    });
   }
 </script>
 
@@ -156,22 +173,14 @@
           </tr>
         {:else}
           {#each keyedRows as { item: row, key } (key)}
-            <tr
-              class:clickable={!!onrowclick}
-              onclick={() => { if (!loading) onrowclick?.(row); }}
-              onkeydown={(e) => {
-                if (!onrowclick || loading || e.currentTarget !== e.target) return;
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  onrowclick(row);
-                }
-              }}
-              tabindex={onrowclick ? 0 : undefined}
-              role={onrowclick ? 'button' : undefined}
-            >
+            <tr class:clickable={!!actionColumn} {@attach actionColumn && rowPointerShortcut(row)}>
               {#each columns as col (col.key)}
                 <td style:text-align={col.align ?? 'start'}>
-                  {#if col.cell}
+                  {#if col === actionColumn}
+                    <button class="row-action" type="button" onclick={() => activateRow(row)} disabled={loading}>
+                      <bdi dir={col.direction ?? 'auto'}>{getCellValue(row, col)}</bdi>
+                    </button>
+                  {:else if col.cell}
                     {@render col.cell(row)}
                   {:else}
                     <bdi dir={col.direction ?? "auto"}>{getCellValue(row, col)}</bdi>
@@ -272,8 +281,14 @@
     font-size: var(--text-xs);
   }
 
+  .row-action {
+    display: block;
+    width: 100%;
+    text-align: inherit;
+  }
+
   .th-inner:focus-visible,
-  .data-table tbody tr.clickable:focus {
+  .data-table tbody tr.clickable:focus-within {
     outline: 2px solid var(--border-focus);
     outline-offset: -2px;
   }

@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 
-import { render, screen } from '@testing-library/svelte';
+import { fireEvent, render, screen, within } from '@testing-library/svelte';
 import { createRawSnippet } from 'svelte';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import DataTable from './DataTable.svelte';
 import KanbanBoard from './KanbanBoard.svelte';
 
@@ -24,6 +24,40 @@ describe('List identity', () => {
     expect(screen.getAllByRole('row').slice(1).map((row) => row.textContent?.trim())).toEqual([
       'Updated Beta', 'Alpha',
     ]);
+  });
+
+  it('opens a native table row once and leaves other controls alone', async () => {
+    const fixture = { id: 'a', name: 'Fixture Alpha', details: 'Details' };
+    const openRow = vi.fn();
+    const options = createRawSnippet<[unknown]>(() => ({
+      render: () => '<button type="button">Options</button>',
+    }));
+    const { container } = render(DataTable, {
+      columns: [
+        { key: 'options', label: 'Options', cell: options },
+        { key: 'name', label: 'Name', openRow },
+        { key: 'details', label: 'Details' },
+      ],
+      rows: [fixture],
+    });
+    container.tabIndex = -1;
+    const row = screen.getByRole('row', { name: /Fixture Alpha/ });
+    const nameCell = within(row).getByRole('cell', { name: 'Fixture Alpha' });
+    const details = within(row).getByRole('cell', { name: 'Details' });
+    expect(row.hasAttribute('tabindex')).toBe(false);
+
+    await fireEvent.click(within(nameCell).getByRole('button', { name: 'Fixture Alpha' }));
+    expect(openRow).toHaveBeenCalledExactlyOnceWith(fixture);
+    openRow.mockClear();
+
+    await fireEvent.click(within(row).getByRole('button', { name: 'Options' }));
+    await fireEvent.click(details, { button: 1 });
+    details.addEventListener('click', (event) => event.preventDefault(), { once: true });
+    await fireEvent.click(details);
+    expect(openRow).not.toHaveBeenCalled();
+
+    await fireEvent.click(details, { ctrlKey: true });
+    expect(openRow).toHaveBeenCalledExactlyOnceWith(fixture);
   });
 
   it('keeps distinct cards through a reorder even with duplicate IDs and repeated entries', async () => {

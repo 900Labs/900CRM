@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 from contextlib import closing
+from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
 
@@ -261,7 +262,62 @@ class MemorySampler:
         return {"memory_phases": phases, "memory_overall_peak": overall}
 
 
-def observation_rows(desktop, walk, stats, attempt, scope=None):
+@dataclass(frozen=True)
+class ContactRow:
+    name: str
+    health: str
+    follow_up: str
+
+
+LEGACY_CONTACT_ROW = re.compile(
+    r"^(Aardvark VM Fixture(?: Retained)?|Fixture[0-9]{4} VM Fixture|Harbor Workshop)"
+    r"(?: .+)? Person Customer\b"
+)
+
+
+def contact_cell_text(cell, entries):
+    if cell is None:
+        raise LookupError("Contact cell disappeared during observation")
+    names = [name for name, _ in entries(cell, strict=True)]
+    if not names:
+        try:
+            return " ".join(cell.queryText().getText(0, -1).split())
+        except NotImplementedError:
+            pass
+    return " ".join(names)
+
+
+def contact_table_rows(table, entries):
+    try:
+        matrix = table.queryTable()
+        row_count = matrix.nRows
+        # The nine-column Contacts table starts with a header row and ends
+        # with Health and Next follow-up.
+        first_cell = matrix.getAccessibleAt(1, 0) if matrix.nColumns == 9 and row_count > 1 else None
+    except NotImplementedError:
+        first_cell = None
+
+    if first_cell is None:
+        # Older packages expose each contact as a single button label.
+        for label, item in entries(table, strict=True):
+            if (match := LEGACY_CONTACT_ROW.match(label)) and item.getRoleName() == "push button":
+                yield ContactRow(match[1], label, label)
+        return
+
+    for row in range(1, row_count):
+        name_cell = first_cell if row == 1 else matrix.getAccessibleAt(row, 0)
+        name = next((label for label, item in entries(name_cell, strict=True)
+                     if item.getRoleName() == "push button"), "")
+        health = contact_cell_text(matrix.getAccessibleAt(row, 7), entries)
+        follow_up = contact_cell_text(matrix.getAccessibleAt(row, 8), entries)
+        if matrix.getAccessibleAt(row, 0) != name_cell:
+            raise LookupError("Contact row changed during observation")
+        yield ContactRow(name, health, follow_up)
+    if matrix.nRows != row_count:
+        raise LookupError("Contacts table changed during observation")
+
+
+def observation_rows(desktop, walk, stats, attempt, *, contacts=False):
     def entries(tree, strict=False):
         for name, item, _ in walk(tree, strict=strict):
             stats["nodes"] += 1
@@ -269,26 +325,40 @@ def observation_rows(desktop, walk, stats, attempt, scope=None):
                 attempt.append(name)
                 yield name, item
 
-    if scope is None:
+    if not contacts:
         yield from entries(desktop)
         return
     # Filtering can replace the accessible table. Resolve it on each attempt,
-    # then require an uninterrupted traversal before asserting row absence.
-    root = scope(islice(entries(desktop), 1200))
-    if root is not None:
-        yield from entries(root, strict=True)
+    # then require an uninterrupted observation before asserting row absence.
+    table = next((item for name, item in islice(entries(desktop), 1200)
+                  if name.casefold() == "contacts" and item.getRoleName() == "table"), None)
+    if table is not None:
+        try:
+            yield from contact_table_rows(table, entries)
+        except RuntimeError as error:
+            raise LookupError(f"Contacts table changed during observation: {error}") from error
+
+
+def has_contact_follow_up(row, name, health=None):
+    return (row.name == name and FOLLOW_UP.casefold() in row.follow_up.casefold()
+            and (health is None or health.casefold() in row.health.casefold()))
 
 
 def selected_contact_only(items):
-    found = False
-    for name, _ in items:
-        if re.match(r"^(Aardvark VM Fixture|Fixture[0-9]{4} VM Fixture|Harbor Workshop) .+Person Customer", name):
-            if found or not name.startswith(f"{CONTACT} "):
-                return False
-            if "on track" not in name.casefold() or FOLLOW_UP.casefold() not in name.casefold():
-                return False
-            found = True
-    return found
+    selected = next(items, None)
+    return (selected is not None and has_contact_follow_up(selected, CONTACT, "On Track")
+            and next(items, None) is None)
+
+
+def ready_contacts_table(items):
+    selected = False
+    another_contact = False
+    for row in items:
+        selected = selected or has_contact_follow_up(row, CONTACT, "On Track")
+        another_contact = another_contact or row.name == "Fixture0002 VM Fixture"
+        if selected and another_contact:
+            return True
+    return False
 
 
 def require_openbox_ready(wm):
@@ -387,7 +457,7 @@ def measure(test_restore):
             if strict:
                 raise LookupError(f"Accessible subtree changed during observation: {error}") from error
 
-    def wait_for(description, matches, timeout=80, limit=1200, *, lazy=False, scope=None, metric=None):
+    def wait_for(description, matches, timeout=80, limit=1200, *, lazy=False, contacts=False, metric=None):
         end = time.monotonic() + timeout
         attempt = []
         stats = {"attempts": 0, "nodes": 0, "probe_s": 0.0, "first_probe_s": 0.0}
@@ -399,7 +469,7 @@ def measure(test_restore):
             stats["attempts"] += 1
             began = time.monotonic()
             try:
-                rows = observation_rows(pyatspi.Registry.getDesktop(0), walk, stats, attempt, scope)
+                rows = observation_rows(pyatspi.Registry.getDesktop(0), walk, stats, attempt, contacts=contacts)
                 if limit is not None:
                     rows = islice(rows, limit)
                 result = matches(rows if lazy else list(rows))
@@ -463,24 +533,6 @@ def measure(test_restore):
                     ancestor = ancestor.parent
             return False
         return matches
-
-    def contact_with_follow_up(name, health=None):
-        parts = [FOLLOW_UP.casefold()]
-        if health is not None:
-            parts.append(health.casefold())
-
-        def matches(items):
-            return any(label.startswith(f"{name} ") and all(part in label.casefold() for part in parts)
-                       for label, _ in items)
-        return matches
-
-    def ready_contacts_table(items):
-        table = named("Contacts", "table")(items)
-        if table is not None and contact_with_follow_up(CONTACT, "On Track")(items) and any(
-            name.startswith("Fixture0002 VM Fixture ") for name, _ in items
-        ):
-            return table
-        return None
 
     def click(label, role=None):
         find = named(label, role)
@@ -594,14 +646,14 @@ def measure(test_restore):
             started = time.monotonic()
             key("3")
             wait_for("Contacts row with the fixture follow-up", ready_contacts_table,
-                     lazy=True, metric="contacts_ready")
+                     lazy=True, contacts=True, metric="contacts_ready")
             elapsed("contacts_ready_s", started)
             sampler.begin("contacts_filtering")
             focus_text("Search contacts")
             started = time.monotonic()
             run("xdotool", "type", "--clearmodifiers", "--delay", "0", "Aardvark")
             wait_for("only the selected contact with health and follow-up", selected_contact_only,
-                     limit=None, lazy=True, scope=named("Contacts", "table"), metric="contacts_filter")
+                     limit=None, lazy=True, contacts=True, metric="contacts_filter")
             elapsed("contacts_filter_s", started)
 
             # Focus a sidebar link before using keyboard navigation in the app.
@@ -661,7 +713,8 @@ def measure(test_restore):
             sampler.begin("contacts_return")
             click("Contacts", "link")
             wait_for("live fixture remains visible after cancellation",
-                     contact_with_follow_up(f"Aardvark {expected_last_name}"), lazy=True)
+                     lambda rows: any(has_contact_follow_up(row, f"Aardvark {expected_last_name}") for row in rows),
+                     lazy=True, contacts=True)
             # Keep one reading before sending the close signal, which can exit between polls.
             sampler.begin("shutdown", capture=True)
             close_window()
